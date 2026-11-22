@@ -1,0 +1,37 @@
+# Model weights, checkpoints, datasets, and caches
+runs/
+*.pt
+*.pth
+*.cerno
+*.npz
+*.npy
+*.bin
+*.safetensors
+*.parquet
+*.jsonl
+*.sqlite
+*.db
+
+# Compiled native binaries and build outputs
+native/c/cernibundus_o1
+native/c/cernibundus_o1_s4
+native/c/*.new
+native/c/*.o
+native/c/*.so
+native/rust/target/
+
+# Python / pytest / ruff caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+
+# Local scratch, logs, and stray files
+actual
+*.log
+*.tmp
+*.bak
+.DS_Store
+ingest-worker/.wrangler/
