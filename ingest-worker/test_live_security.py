@@ -260,7 +260,16 @@ def main() -> int:
     bad_hash = make_valid_record()
     bad_hash["stream_sha256"] = "0" * 64
     assert req(f"{base}/v1/ingest", "POST", gzip.compress((json.dumps(bad_hash) + "\n").encode()), good_headers())[0] == 400
-    print("  [PASS] 6. H3 U+2028, H4 tail/os_exit invariant, smuggled key, and SHA tamper rejected (400)")
+
+    bad_alert_lvl = make_valid_record()
+    bad_alert_lvl["alerts"] = [
+        {"event": "stall", "level": "bogus", "byte_offset": 0, "elapsed_ms": 180000.0, "prob": 1.0, "margin": 0.0}
+    ]
+    st_bal, _, body_bal = req(
+        f"{base}/v1/ingest", "POST", gzip.compress((json.dumps(bad_alert_lvl) + "\n").encode()), good_headers()
+    )
+    assert st_bal == 400 and b"alert.level" in body_bal, (st_bal, body_bal)
+    print("  [PASS] 6. H3 U+2028, H4 tail/os_exit invariant, smuggled key, SHA tamper, and bad alert.level rejected (400)")
 
     # 7. Edge secret scanner drops leaked GitHub token AND postgres:// credentials (422)
     secret_rec = make_valid_record(stream=b"postgres://" + b"app:" + b"supersecret123@db.internal:5432/prod\n")
@@ -279,6 +288,9 @@ def main() -> int:
     # 9. Valid ingest (202) + server recomputes disagreement + X-Source-Hmac + idempotent dedup (200) + delete
     good_rec = make_valid_record(stream=b"pytest 12 passed in 0.42s\n")
     good_rec["disagreement"] = True  # caller lies! Worker must recompute to False
+    good_rec["alerts"] = [
+        {"event": "stall", "level": "warning", "byte_offset": 26, "elapsed_ms": 180012.5, "prob": 1.0, "margin": 0.0}
+    ]
     payload = gzip.compress((json.dumps(good_rec) + "\n").encode())
     inst = str(uuid.uuid4())
     st, _, body = req(f"{base}/v1/ingest", "POST", payload, good_headers(inst))
@@ -299,6 +311,7 @@ def main() -> int:
     assert sha(decompressed) == batch_sha
     stored_rec = json.loads(decompressed.decode("utf-8").split("\n")[0])
     assert stored_rec["disagreement"] is False, "Worker failed to recompute lied disagreement flag!"
+    assert stored_rec["alerts"] and stored_rec["alerts"][0]["level"] == "warning", stored_rec["alerts"]
 
     # N3 + N5: live max-size client batch (~95 KiB compressed / ~480 KiB raw JSONL) must succeed on Free plan + bulk delete
     big_lines = []

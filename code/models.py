@@ -3,7 +3,7 @@
 
 From Latin *cernibundus* ("actively sifting and discerning") and *cerno* ("I discern / sift").
 
-Implements the three micro-architectures in `model-lab`:
+Implements the three Cernibundus micro-architectures:
   - Option A (`CernibundusTCN`, ~1.58M params):
       Multi-Scale 1D Dilated Depthwise-Separable TCN + SwiGLU + Attention Pool.
   - Option B (`CernibundusSSM` / `CernibundusTrunk`, ~1.73M params):

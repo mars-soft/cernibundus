@@ -14,16 +14,27 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SRC="$ROOT/native/c/cernibundus_o1_s4.c"
 DEST="$ROOT/native/c/cernibundus_o1_s4"
 INSTALL=0
-if [[ "${1:-}" == "--install" ]]; then
-  INSTALL=1
-fi
+CHECK_BIN=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --install) INSTALL=1; shift ;;
+    --bin) CHECK_BIN="${2:?missing --bin argument}"; shift 2 ;;
+    *) echo "FAIL: unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
 
 TMPDIR="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR"' EXIT
 BIN="$TMPDIR/cerno"
 
-echo "[1/3] Compiling cernibundus_o1_s4.c (-Wall -Wextra -Werror)..."
-gcc -O3 -mavx2 -mfma -std=c11 -Wall -Wextra -Werror -o "$BIN" "$SRC" -lm
+if [[ -n "$CHECK_BIN" ]]; then
+  [[ -x "$CHECK_BIN" ]] || { echo "FAIL: preset --bin is not executable: $CHECK_BIN" >&2; exit 1; }
+  ln -s "$(realpath -s "$CHECK_BIN")" "$BIN"
+  echo "[1/3] Using prebuilt cerno binary: $CHECK_BIN"
+else
+  echo "[1/3] Compiling cernibundus_o1_s4.c (-Wall -Wextra -Werror)..."
+  gcc -O3 -std=c11 -Wall -Wextra -Werror -o "$BIN" "$SRC" -lm
+fi
 ln -s "$BIN" "$TMPDIR/cerno-monitor-guard"
 
 echo "[2/3] Running cerno-monitor-guard test matrix (18 cases)..."
@@ -77,13 +88,19 @@ PY
 
 echo "[3/3] Running live --monitor & sift smoke suite..."
 MODEL_PATH=""
-if [[ -f "$ROOT/models/cernibundus_ssm.int8.cerno" ]]; then
+if [[ -n "${CERNO_MODEL_PATH:-}" ]]; then
+  if [[ ! -f "$CERNO_MODEL_PATH" ]]; then
+    echo "FAIL: preset CERNO_MODEL_PATH does not exist: $CERNO_MODEL_PATH" >&2
+    exit 1
+  fi
+  MODEL_PATH="$CERNO_MODEL_PATH"
+elif [[ -f "$ROOT/models/cernibundus_ssm.int8.cerno" ]]; then
   MODEL_PATH="$ROOT/models/cernibundus_ssm.int8.cerno"
 elif [[ -f "$ROOT/runs/s4_preeos_v4/ssm/cernibundus_ssm.int8.cerno" ]]; then
   MODEL_PATH="$ROOT/runs/s4_preeos_v4/ssm/cernibundus_ssm.int8.cerno"
 fi
 if [[ -n "$MODEL_PATH" ]]; then
-  CERNO_MODEL_PATH="$MODEL_PATH" ROOT_DIR="$ROOT" python3 - "$BIN" "$TMPDIR" <<'PY'
+  env -u CERNO_EXEC_ACTIVE CERNO_MODEL_PATH="$(realpath -s "$MODEL_PATH")" ROOT_DIR="$ROOT" python3 - "$BIN" "$TMPDIR" <<'PY'
 import json, subprocess, sys
 
 cerno_bin, tmpdir = sys.argv[1], sys.argv[2]
@@ -135,22 +152,22 @@ p = subprocess.run(
 out = json.loads(p.stdout)
 assert out["cerno_state"] == "NEEDS_INPUT" and out["cerno_prompt"] is True, out
 
-# 5. Clean ship-queue watch run (REBASED + PUSH_EXIT=0 + PLAYBOOK REVIEW: PASS) emits 0 mid_stream_fail
+# 5. Clean CI queue watch run (REBASED + PUSH_EXIT=0 + REVIEW: PASS) emits 0 mid_stream_fail
 sq_pass_code = r'''
 import time
-print("QUEUED job=10799 branch=52-beachhead-scorecard worktree=y at=2026-11-19T14:11:05", flush=True)
-print("WAITING_WATCHER job=10799 (up to 300s)", flush=True)
-print("STARTED job=10799 branch=52-beachhead-scorecard at=2026-11-19T14:11:37", flush=True)
-print("REBASED d62dd60 cli,energy: address adversarial review on scorecard CMOS grounding, breakeven tests, and lift copy tracking (#620)", flush=True)
+print("QUEUED job=1042 branch=demo-parser-fix worktree=y at=2026-01-15T10:11:05", flush=True)
+print("WAITING_WATCHER job=1042 (up to 300s)", flush=True)
+print("STARTED job=1042 branch=demo-parser-fix at=2026-01-15T10:11:37", flush=True)
+print("REBASED a1b2c3d feat: tighten parser boundary tests and fixture coverage (#42)", flush=True)
 print("PUSH_EXIT=0", flush=True)
 time.sleep(0.45)
-print("PR=621\nMERGE_EXIT=0\nSYNC_EXIT=0\nDONE job=10799 pr=621 at=2026-11-19T14:25:08", flush=True)
-print("REVIEW job=10799 (the playbook reviewer's outcome):", flush=True)
+print("PR=43\nMERGE_EXIT=0\nSYNC_EXIT=0\nDONE job=1042 pr=43 at=2026-01-15T10:25:08", flush=True)
+print("REVIEW job=1042 (automated reviewer outcome):", flush=True)
 print("  " + "=" * 80, flush=True)
-print("  PLAYBOOK REVIEW: PASS\n  Bypass Flagged: No\n  Rule Friction:  No", flush=True)
-print("  Summary:\n    Meets the playbook standard with clean test coverage.", flush=True)
+print("  REVIEW: PASS\n  Bypass Flagged: No\n  Rule Friction:  No", flush=True)
+print("  Summary:\n    Meets repository standards with clean test coverage.", flush=True)
 print("  " + "=" * 80, flush=True)
-print("AGENT: quote this review to the owner in full in your reply now, pass or not; it is posted on the PR too.", flush=True)
+print("Done.", flush=True)
 '''
 p = subprocess.run(
     [cerno_bin, "watch", "--monitor", "--log", f"{tmpdir}/sq_pass.log", "--", "python3", "-u", "-c", sq_pass_code],
@@ -169,8 +186,8 @@ mars_writer = subprocess.Popen(["python3", "-c", "import time; time.sleep(0.5)"]
 reaper = threading.Thread(target=mars_writer.wait, daemon=True)
 reaper.start()
 p = subprocess.run(
-    [cerno_bin, "tail", "--monitor", "-F", f"--pid={mars_writer.pid}", mars_log],
-    text=True, capture_output=True, timeout=10, check=True,
+    [cerno_bin, "tail", "--monitor", "-F", f"--pid={mars_writer.pid}", "mars.log"],
+    cwd=tmpdir, text=True, capture_output=True, timeout=10, check=True,
 )
 reaper.join(timeout=5)
 evs = [json.loads(l) for l in p.stdout.splitlines() if l.strip()]
@@ -193,10 +210,10 @@ assert any(e["event"] == "mid_stream_fail" for e in evs), evs
 # 7. Queue exit 3 (ACTION_REQUIRED) propagates exit code 3 cleanly through cerno watch --monitor
 sq_gate_code = r'''
 import sys
-print("QUEUED job=10875 branch=issue-1258 worktree=y at=now", flush=True)
-print("NEEDS_DEPENDENCIES job=10875", flush=True)
+print("QUEUED job=1043 branch=demo-deps-gate worktree=y at=now", flush=True)
+print("NEEDS_DEPENDENCIES job=1043", flush=True)
 print("DEPENDENCIES Next: queue deps status example-repo", flush=True)
-print("ACTION_REQUIRED job=10875 gate=dependencies: owner must resolve the dependency gate above", flush=True)
+print("ACTION_REQUIRED job=1043 gate=dependencies: owner must resolve the dependency gate above", flush=True)
 sys.exit(3)
 '''
 p = subprocess.run(
@@ -231,8 +248,8 @@ writer = subprocess.Popen(
 )
 try:
     p = subprocess.run(
-        [cerno_bin, "tail", "--monitor", "--wake-on-alert", "-F", f"--pid={writer.pid}", tail_log],
-        text=True, capture_output=True, timeout=10,
+        [cerno_bin, "tail", "--monitor", "--wake-on-alert", "-F", f"--pid={writer.pid}", "tail_wake.log"],
+        cwd=tmpdir, text=True, capture_output=True, timeout=10,
     )
     assert p.returncode == 1, p.returncode
     evs = [json.loads(l) for l in p.stdout.splitlines() if l.strip()]
@@ -391,8 +408,8 @@ tw = subprocess.Popen(["python3", "-c", "import time; time.sleep(0.25)"])
 tw_reaper = threading.Thread(target=tw.wait, daemon=True)
 tw_reaper.start()
 subprocess.run(
-    [cerno_bin, "tail", "--monitor", "-F", f"--pid={tw.pid}", tail_cap_log],
-    env=cap_env, text=True, capture_output=True, timeout=10, check=True,
+    [cerno_bin, "tail", "--monitor", "-F", f"--pid={tw.pid}", "tail_cap.log"],
+    cwd=tmpdir, env=cap_env, text=True, capture_output=True, timeout=10, check=True,
 )
 tw_reaper.join(timeout=5)
 
@@ -411,6 +428,14 @@ tail_rec = [r for r in receipts if r["mode"] == "tail-monitor"][0]
 assert pass_rec["complete"] is True and pass_rec["channel"] == "unknown" and pass_rec["stdout_bytes"] > 0 and pass_rec["stderr_bytes"] > 0, pass_rec
 assert fail_rec["complete"] is True and fail_rec["os_exit"] == 1 and len(fail_rec["alerts"]) >= 1, fail_rec
 assert tail_rec["is_tail_mode"] is True and tail_rec["complete"] is False and tail_rec["os_exit"] is None, tail_rec
+
+import hashlib as _hl
+expected_model_sha = _hl.sha256(pathlib.Path(os.environ["CERNO_MODEL_PATH"]).read_bytes()).hexdigest()
+assert pass_rec["model_sha256"] == expected_model_sha and fail_rec["model_sha256"] == expected_model_sha, (
+    pass_rec.get("model_sha256"), fail_rec.get("model_sha256"), expected_model_sha,
+)
+print(f"  cerno_loaded_model_sha256={expected_model_sha}")
+print(f"  cerno_verified_bin_sha256={_hl.sha256(pathlib.Path(cerno_bin).read_bytes()).hexdigest()}")
 
 # Verify chunks.idx separates stdout (0) and stderr (1) accurately on pass_rec
 pass_dir = pathlib.Path(cap_dir) / [r["rel_dir"] for r in idx_rows if r["source_id"] == pass_rec["source_id"]][0]

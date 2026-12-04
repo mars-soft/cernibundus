@@ -77,15 +77,15 @@ struct LayerWeights {
     conv_b: [f32; D_MODEL],
     rec_proj: LinearWeight, // [3 * D_MODEL, D_MODEL]
     forget_b: [f32; D_MODEL],
-    o_proj: LinearWeight,   // [D_MODEL, D_MODEL]
+    o_proj: LinearWeight, // [D_MODEL, D_MODEL]
     norm2_w: [f32; D_MODEL],
-    gate_up: LinearWeight,  // [2 * D_FF, D_MODEL]
-    down: LinearWeight,     // [D_MODEL, D_FF]
+    gate_up: LinearWeight, // [2 * D_FF, D_MODEL]
+    down: LinearWeight,    // [D_MODEL, D_FF]
 }
 
 struct PoolerWeights {
     norm_in_w: [f32; D_MODEL],
-    gv_proj: LinearWeight,  // [2 * D_MODEL, D_MODEL]
+    gv_proj: LinearWeight, // [2 * D_MODEL, D_MODEL]
     retain_b: [f32; D_MODEL],
     mix_norm_w: [f32; 2 * D_MODEL],
     mix_proj: LinearWeight, // [D_MODEL, 2 * D_MODEL]
@@ -194,7 +194,8 @@ impl LineRepeatState {
             out.push(tok);
             if tok == 10 {
                 if alpha_cnt >= 6 {
-                    let matches = u32::from(sig == h0) + u32::from(sig == h1) + u32::from(sig == h2);
+                    let matches =
+                        u32::from(sig == h0) + u32::from(sig == h1) + u32::from(sig == h2);
                     h0 = h1;
                     h1 = h2;
                     h2 = sig;
@@ -237,7 +238,10 @@ impl CernibundusStreamParser {
         Self {
             has_started: false,
             last_stream_is_stderr: -1,
-            pending: [Vec::with_capacity(MAX_PENDING), Vec::with_capacity(MAX_PENDING)],
+            pending: [
+                Vec::with_capacity(MAX_PENDING),
+                Vec::with_capacity(MAX_PENDING),
+            ],
             line_rep: [LineRepeatState::new(), LineRepeatState::new()],
         }
     }
@@ -302,16 +306,14 @@ impl CernibundusStreamParser {
         let mut idx = 0;
         while idx < parts.len() {
             let p = parts[idx];
-            if p == b"38" || p == b"48" || p == b"58" {
-                if idx + 1 < parts.len() {
-                    if parts[idx + 1] == b"5" {
-                        idx += 3;
-                        continue;
-                    }
-                    if parts[idx + 1] == b"2" {
-                        idx += 5;
-                        continue;
-                    }
+            if (p == b"38" || p == b"48" || p == b"58") && idx + 1 < parts.len() {
+                if parts[idx + 1] == b"5" {
+                    idx += 3;
+                    continue;
+                }
+                if parts[idx + 1] == b"2" {
+                    idx += 5;
+                    continue;
                 }
             }
             if p == b"31" || p == b"91" {
@@ -444,15 +446,18 @@ impl CernibundusStreamParser {
 #[target_feature(enable = "avx2,fma")]
 #[inline]
 unsafe fn exp256_ps(mut x: __m256) -> __m256 {
-    let max_x = _mm256_set1_ps(88.3762626647949);
-    let min_x = _mm256_set1_ps(-87.336544750402);
+    let max_x = _mm256_set1_ps(88.376_26);
+    let min_x = _mm256_set1_ps(-87.336_55);
     x = _mm256_max_ps(_mm256_min_ps(x, max_x), min_x);
 
-    let log2e = _mm256_set1_ps(1.44269504088896341);
-    let c1 = _mm256_set1_ps(0.693145751953125);
-    let c2 = _mm256_set1_ps(1.428606765330187045e-6);
+    let log2e = _mm256_set1_ps(std::f32::consts::LOG2_E);
+    let c1 = _mm256_set1_ps(0.693_145_75);
+    let c2 = _mm256_set1_ps(1.428_606_8e-6);
 
-    let z = _mm256_round_ps(_mm256_mul_ps(x, log2e), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    let z = _mm256_round_ps(
+        _mm256_mul_ps(x, log2e),
+        _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC,
+    );
     let r = _mm256_fnmadd_ps(z, c2, _mm256_fnmadd_ps(z, c1, x));
 
     let p6 = _mm256_set1_ps(1.0 / 720.0);
@@ -566,7 +571,10 @@ unsafe fn rmsnorm_unit_avx2(out: &mut [f32], x: &[f32]) {
 
     i = 0;
     while i < dim {
-        _mm256_storeu_ps(op.add(i), _mm256_mul_ps(_mm256_loadu_ps(xp.add(i)), scale_v));
+        _mm256_storeu_ps(
+            op.add(i),
+            _mm256_mul_ps(_mm256_loadu_ps(xp.add(i)), scale_v),
+        );
         i += 8;
     }
 }
@@ -583,7 +591,7 @@ unsafe fn matvec_avx2(out: &mut [f32], lw: &LinearWeight, x: &[f32]) {
             debug_assert!(out.len() >= rows && x.len() >= cols && cols % 8 == 0);
             let mut r = 0;
             while r + 3 < rows {
-                let w0 = wp.add((r + 0) * cols);
+                let w0 = wp.add(r * cols);
                 let w1 = wp.add((r + 1) * cols);
                 let w2 = wp.add((r + 2) * cols);
                 let w3 = wp.add((r + 3) * cols);
@@ -600,7 +608,7 @@ unsafe fn matvec_avx2(out: &mut [f32], lw: &LinearWeight, x: &[f32]) {
                     acc3 = _mm256_fmadd_ps(_mm256_loadu_ps(w3.add(c)), xv, acc3);
                     c += 8;
                 }
-                *out.get_unchecked_mut(r + 0) = hsum256_ps(acc0);
+                *out.get_unchecked_mut(r) = hsum256_ps(acc0);
                 *out.get_unchecked_mut(r + 1) = hsum256_ps(acc1);
                 *out.get_unchecked_mut(r + 2) = hsum256_ps(acc2);
                 *out.get_unchecked_mut(r + 3) = hsum256_ps(acc3);
@@ -611,21 +619,30 @@ unsafe fn matvec_avx2(out: &mut [f32], lw: &LinearWeight, x: &[f32]) {
                 let mut acc = _mm256_setzero_ps();
                 let mut c = 0;
                 while c < cols {
-                    acc = _mm256_fmadd_ps(_mm256_loadu_ps(wr.add(c)), _mm256_loadu_ps(xp.add(c)), acc);
+                    acc = _mm256_fmadd_ps(
+                        _mm256_loadu_ps(wr.add(c)),
+                        _mm256_loadu_ps(xp.add(c)),
+                        acc,
+                    );
                     c += 8;
                 }
                 *out.get_unchecked_mut(r) = hsum256_ps(acc);
                 r += 1;
             }
         }
-        LinearWeight::Int8 { rows, cols, scales, w } => {
+        LinearWeight::Int8 {
+            rows,
+            cols,
+            scales,
+            w,
+        } => {
             let wp = w.as_ptr();
             let cols = *cols;
             let rows = *rows;
             debug_assert!(out.len() >= rows && x.len() >= cols && cols % 16 == 0);
             let mut r = 0;
             while r + 3 < rows {
-                let w0 = wp.add((r + 0) * cols);
+                let w0 = wp.add(r * cols);
                 let w1 = wp.add((r + 1) * cols);
                 let w2 = wp.add((r + 2) * cols);
                 let w3 = wp.add((r + 3) * cols);
@@ -636,17 +653,25 @@ unsafe fn matvec_avx2(out: &mut [f32], lw: &LinearWeight, x: &[f32]) {
                 let mut c = 0;
                 while c < cols {
                     let xv = _mm256_loadu_ps(xp.add(c));
-                    let wf0 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_loadl_epi64(w0.add(c) as *const __m128i)));
-                    let wf1 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_loadl_epi64(w1.add(c) as *const __m128i)));
-                    let wf2 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_loadl_epi64(w2.add(c) as *const __m128i)));
-                    let wf3 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_loadl_epi64(w3.add(c) as *const __m128i)));
+                    let wf0 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_loadl_epi64(
+                        w0.add(c) as *const __m128i
+                    )));
+                    let wf1 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_loadl_epi64(
+                        w1.add(c) as *const __m128i
+                    )));
+                    let wf2 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_loadl_epi64(
+                        w2.add(c) as *const __m128i
+                    )));
+                    let wf3 = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_loadl_epi64(
+                        w3.add(c) as *const __m128i
+                    )));
                     acc0 = _mm256_fmadd_ps(wf0, xv, acc0);
                     acc1 = _mm256_fmadd_ps(wf1, xv, acc1);
                     acc2 = _mm256_fmadd_ps(wf2, xv, acc2);
                     acc3 = _mm256_fmadd_ps(wf3, xv, acc3);
                     c += 8;
                 }
-                *out.get_unchecked_mut(r + 0) = hsum256_ps(acc0) * (*scales.get_unchecked(r + 0));
+                *out.get_unchecked_mut(r) = hsum256_ps(acc0) * (*scales.get_unchecked(r));
                 *out.get_unchecked_mut(r + 1) = hsum256_ps(acc1) * (*scales.get_unchecked(r + 1));
                 *out.get_unchecked_mut(r + 2) = hsum256_ps(acc2) * (*scales.get_unchecked(r + 2));
                 *out.get_unchecked_mut(r + 3) = hsum256_ps(acc3) * (*scales.get_unchecked(r + 3));
@@ -657,7 +682,9 @@ unsafe fn matvec_avx2(out: &mut [f32], lw: &LinearWeight, x: &[f32]) {
                 let mut acc = _mm256_setzero_ps();
                 let mut c = 0;
                 while c < cols {
-                    let wf = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_loadl_epi64(wr.add(c) as *const __m128i)));
+                    let wf = _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_loadl_epi64(
+                        wr.add(c) as *const __m128i
+                    )));
                     acc = _mm256_fmadd_ps(wf, _mm256_loadu_ps(xp.add(c)), acc);
                     c += 8;
                 }
@@ -686,11 +713,12 @@ unsafe fn matchunk_avx2(out: &mut [f32], lw: &LinearWeight, x: &[f32], seq_len: 
 
     let mut r = 0;
     while r + 2 < rows {
-        let (w0, w1, w2, s0, s1, s2): (*const f32, *const f32, *const f32, f32, f32, f32) = match lw {
+        let (w0, w1, w2, s0, s1, s2): (*const f32, *const f32, *const f32, f32, f32, f32) = match lw
+        {
             LinearWeight::Fp32 { w, .. } => {
                 let wp = w.as_ptr();
                 (
-                    wp.add((r + 0) * cols),
+                    wp.add(r * cols),
                     wp.add((r + 1) * cols),
                     wp.add((r + 2) * cols),
                     1.0,
@@ -700,7 +728,7 @@ unsafe fn matchunk_avx2(out: &mut [f32], lw: &LinearWeight, x: &[f32], seq_len: 
             }
             LinearWeight::Int8 { scales, w, .. } => {
                 let qp = w.as_ptr();
-                let q0 = qp.add((r + 0) * cols);
+                let q0 = qp.add(r * cols);
                 let q1 = qp.add((r + 1) * cols);
                 let q2 = qp.add((r + 2) * cols);
                 let wb0 = w_buf[0].as_mut_ptr();
@@ -710,22 +738,31 @@ unsafe fn matchunk_avx2(out: &mut [f32], lw: &LinearWeight, x: &[f32], seq_len: 
                 while c < cols {
                     let rq0 = _mm_loadu_si128(q0.add(c) as *const __m128i);
                     _mm256_storeu_ps(wb0.add(c), _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(rq0)));
-                    _mm256_storeu_ps(wb0.add(c + 8), _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_bsrli_si128(rq0, 8))));
+                    _mm256_storeu_ps(
+                        wb0.add(c + 8),
+                        _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_bsrli_si128(rq0, 8))),
+                    );
 
                     let rq1 = _mm_loadu_si128(q1.add(c) as *const __m128i);
                     _mm256_storeu_ps(wb1.add(c), _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(rq1)));
-                    _mm256_storeu_ps(wb1.add(c + 8), _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_bsrli_si128(rq1, 8))));
+                    _mm256_storeu_ps(
+                        wb1.add(c + 8),
+                        _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_bsrli_si128(rq1, 8))),
+                    );
 
                     let rq2 = _mm_loadu_si128(q2.add(c) as *const __m128i);
                     _mm256_storeu_ps(wb2.add(c), _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(rq2)));
-                    _mm256_storeu_ps(wb2.add(c + 8), _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_bsrli_si128(rq2, 8))));
+                    _mm256_storeu_ps(
+                        wb2.add(c + 8),
+                        _mm256_cvtepi32_ps(_mm256_cvtepi8_epi32(_mm_bsrli_si128(rq2, 8))),
+                    );
                     c += 16;
                 }
                 (
                     w_buf[0].as_ptr(),
                     w_buf[1].as_ptr(),
                     w_buf[2].as_ptr(),
-                    *scales.get_unchecked(r + 0),
+                    *scales.get_unchecked(r),
                     *scales.get_unchecked(r + 1),
                     *scales.get_unchecked(r + 2),
                 )
@@ -734,7 +771,7 @@ unsafe fn matchunk_avx2(out: &mut [f32], lw: &LinearWeight, x: &[f32], seq_len: 
 
         let mut t = 0;
         while t + 3 < seq_len {
-            let x0 = xp.add((t + 0) * cols);
+            let x0 = xp.add(t * cols);
             let x1 = xp.add((t + 1) * cols);
             let x2 = xp.add((t + 2) * cols);
             let x3 = xp.add((t + 3) * cols);
@@ -777,17 +814,17 @@ unsafe fn matchunk_avx2(out: &mut [f32], lw: &LinearWeight, x: &[f32], seq_len: 
                 a23 = _mm256_fmadd_ps(wv2, xv3, a23);
                 c += 8;
             }
-            *out.get_unchecked_mut((t + 0) * rows + (r + 0)) = hsum256_ps(a00) * s0;
-            *out.get_unchecked_mut((t + 1) * rows + (r + 0)) = hsum256_ps(a01) * s0;
-            *out.get_unchecked_mut((t + 2) * rows + (r + 0)) = hsum256_ps(a02) * s0;
-            *out.get_unchecked_mut((t + 3) * rows + (r + 0)) = hsum256_ps(a03) * s0;
+            *out.get_unchecked_mut(t * rows + r) = hsum256_ps(a00) * s0;
+            *out.get_unchecked_mut((t + 1) * rows + r) = hsum256_ps(a01) * s0;
+            *out.get_unchecked_mut((t + 2) * rows + r) = hsum256_ps(a02) * s0;
+            *out.get_unchecked_mut((t + 3) * rows + r) = hsum256_ps(a03) * s0;
 
-            *out.get_unchecked_mut((t + 0) * rows + (r + 1)) = hsum256_ps(a10) * s1;
+            *out.get_unchecked_mut(t * rows + (r + 1)) = hsum256_ps(a10) * s1;
             *out.get_unchecked_mut((t + 1) * rows + (r + 1)) = hsum256_ps(a11) * s1;
             *out.get_unchecked_mut((t + 2) * rows + (r + 1)) = hsum256_ps(a12) * s1;
             *out.get_unchecked_mut((t + 3) * rows + (r + 1)) = hsum256_ps(a13) * s1;
 
-            *out.get_unchecked_mut((t + 0) * rows + (r + 2)) = hsum256_ps(a20) * s2;
+            *out.get_unchecked_mut(t * rows + (r + 2)) = hsum256_ps(a20) * s2;
             *out.get_unchecked_mut((t + 1) * rows + (r + 2)) = hsum256_ps(a21) * s2;
             *out.get_unchecked_mut((t + 2) * rows + (r + 2)) = hsum256_ps(a22) * s2;
             *out.get_unchecked_mut((t + 3) * rows + (r + 2)) = hsum256_ps(a23) * s2;
@@ -806,7 +843,7 @@ unsafe fn matchunk_avx2(out: &mut [f32], lw: &LinearWeight, x: &[f32], seq_len: 
                 a2 = _mm256_fmadd_ps(_mm256_loadu_ps(w2.add(c)), xv, a2);
                 c += 8;
             }
-            *out.get_unchecked_mut(t * rows + (r + 0)) = hsum256_ps(a0) * s0;
+            *out.get_unchecked_mut(t * rows + r) = hsum256_ps(a0) * s0;
             *out.get_unchecked_mut(t * rows + (r + 1)) = hsum256_ps(a1) * s1;
             *out.get_unchecked_mut(t * rows + (r + 2)) = hsum256_ps(a2) * s2;
             t += 1;
@@ -843,10 +880,26 @@ impl CernibundusModel {
             let mut i = 0;
             while i < D_MODEL {
                 let mut v = _mm256_loadu_ps(lyr.conv_b.as_ptr().add(i));
-                v = _mm256_fmadd_ps(_mm256_loadu_ps(c0.add(i)), _mm256_loadu_ps(lyr.conv_w[0].as_ptr().add(i)), v);
-                v = _mm256_fmadd_ps(_mm256_loadu_ps(c1.add(i)), _mm256_loadu_ps(lyr.conv_w[1].as_ptr().add(i)), v);
-                v = _mm256_fmadd_ps(_mm256_loadu_ps(c2.add(i)), _mm256_loadu_ps(lyr.conv_w[2].as_ptr().add(i)), v);
-                v = _mm256_fmadd_ps(_mm256_loadu_ps(h_in.as_ptr().add(i)), _mm256_loadu_ps(lyr.conv_w[3].as_ptr().add(i)), v);
+                v = _mm256_fmadd_ps(
+                    _mm256_loadu_ps(c0.add(i)),
+                    _mm256_loadu_ps(lyr.conv_w[0].as_ptr().add(i)),
+                    v,
+                );
+                v = _mm256_fmadd_ps(
+                    _mm256_loadu_ps(c1.add(i)),
+                    _mm256_loadu_ps(lyr.conv_w[1].as_ptr().add(i)),
+                    v,
+                );
+                v = _mm256_fmadd_ps(
+                    _mm256_loadu_ps(c2.add(i)),
+                    _mm256_loadu_ps(lyr.conv_w[2].as_ptr().add(i)),
+                    v,
+                );
+                v = _mm256_fmadd_ps(
+                    _mm256_loadu_ps(h_in.as_ptr().add(i)),
+                    _mm256_loadu_ps(lyr.conv_w[3].as_ptr().add(i)),
+                    v,
+                );
                 _mm256_storeu_ps(h_conv.as_mut_ptr().add(i), silu256_ps(v));
                 i += 8;
             }
@@ -880,7 +933,10 @@ impl CernibundusModel {
             while i < D_MODEL {
                 _mm256_storeu_ps(
                     x.as_mut_ptr().add(i),
-                    _mm256_add_ps(_mm256_loadu_ps(x.as_ptr().add(i)), _mm256_loadu_ps(o_buf.as_ptr().add(i))),
+                    _mm256_add_ps(
+                        _mm256_loadu_ps(x.as_ptr().add(i)),
+                        _mm256_loadu_ps(o_buf.as_ptr().add(i)),
+                    ),
                 );
                 i += 8;
             }
@@ -895,7 +951,10 @@ impl CernibundusModel {
             i = 0;
             while i < D_FF {
                 let g = silu256_ps(_mm256_loadu_ps(gu.as_ptr().add(i)));
-                _mm256_storeu_ps(ffn_mid.as_mut_ptr().add(i), _mm256_mul_ps(g, _mm256_loadu_ps(gu.as_ptr().add(D_FF + i))));
+                _mm256_storeu_ps(
+                    ffn_mid.as_mut_ptr().add(i),
+                    _mm256_mul_ps(g, _mm256_loadu_ps(gu.as_ptr().add(D_FF + i))),
+                );
                 i += 8;
             }
 
@@ -905,7 +964,10 @@ impl CernibundusModel {
             while i < D_MODEL {
                 _mm256_storeu_ps(
                     x.as_mut_ptr().add(i),
-                    _mm256_add_ps(_mm256_loadu_ps(x.as_ptr().add(i)), _mm256_loadu_ps(ffn_out.as_ptr().add(i))),
+                    _mm256_add_ps(
+                        _mm256_loadu_ps(x.as_ptr().add(i)),
+                        _mm256_loadu_ps(ffn_out.as_ptr().add(i)),
+                    ),
                 );
                 i += 8;
             }
@@ -928,7 +990,10 @@ impl CernibundusModel {
                 st.pool_state.as_mut_ptr().add(i),
                 _mm256_fmadd_ps(a, ps, _mm256_mul_ps(_mm256_sub_ps(one_v, a), v)),
             );
-            _mm256_storeu_ps(st.last_x.as_mut_ptr().add(i), _mm256_loadu_ps(x.as_ptr().add(i)));
+            _mm256_storeu_ps(
+                st.last_x.as_mut_ptr().add(i),
+                _mm256_loadu_ps(x.as_ptr().add(i)),
+            );
             i += 8;
         }
         st.tokens_seen += 1;
@@ -936,7 +1001,12 @@ impl CernibundusModel {
 
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx2,fma")]
-    unsafe fn step_trunk_chunk_avx2(&self, st: &mut CernibundusState, ws: &mut CernibundusWorkspace, tokens: &[u16]) {
+    unsafe fn step_trunk_chunk_avx2(
+        &self,
+        st: &mut CernibundusState,
+        ws: &mut CernibundusWorkspace,
+        tokens: &[u16],
+    ) {
         if tokens.is_empty() {
             return;
         }
@@ -976,14 +1046,31 @@ impl CernibundusModel {
                     let mut i = 0;
                     while i < D_MODEL {
                         let mut v = _mm256_loadu_ps(lyr.conv_b.as_ptr().add(i));
-                        v = _mm256_fmadd_ps(_mm256_loadu_ps(c0.add(i)), _mm256_loadu_ps(lyr.conv_w[0].as_ptr().add(i)), v);
-                        v = _mm256_fmadd_ps(_mm256_loadu_ps(c1.add(i)), _mm256_loadu_ps(lyr.conv_w[1].as_ptr().add(i)), v);
-                        v = _mm256_fmadd_ps(_mm256_loadu_ps(c2.add(i)), _mm256_loadu_ps(lyr.conv_w[2].as_ptr().add(i)), v);
-                        v = _mm256_fmadd_ps(_mm256_loadu_ps(ht.add(i)), _mm256_loadu_ps(lyr.conv_w[3].as_ptr().add(i)), v);
+                        v = _mm256_fmadd_ps(
+                            _mm256_loadu_ps(c0.add(i)),
+                            _mm256_loadu_ps(lyr.conv_w[0].as_ptr().add(i)),
+                            v,
+                        );
+                        v = _mm256_fmadd_ps(
+                            _mm256_loadu_ps(c1.add(i)),
+                            _mm256_loadu_ps(lyr.conv_w[1].as_ptr().add(i)),
+                            v,
+                        );
+                        v = _mm256_fmadd_ps(
+                            _mm256_loadu_ps(c2.add(i)),
+                            _mm256_loadu_ps(lyr.conv_w[2].as_ptr().add(i)),
+                            v,
+                        );
+                        v = _mm256_fmadd_ps(
+                            _mm256_loadu_ps(ht.add(i)),
+                            _mm256_loadu_ps(lyr.conv_w[3].as_ptr().add(i)),
+                            v,
+                        );
                         _mm256_storeu_ps(hct.add(i), silu256_ps(v));
                         i += 8;
                     }
-                    st.conv_cache[cache_base + rpos].copy_from_slice(&ws.h_in[t * D_MODEL..(t + 1) * D_MODEL]);
+                    st.conv_cache[cache_base + rpos]
+                        .copy_from_slice(&ws.h_in[t * D_MODEL..(t + 1) * D_MODEL]);
                     rpos = (rpos + 1) % cache_len;
                 }
                 st.ring_pos[l] = rpos as u32;
@@ -1007,7 +1094,8 @@ impl CernibundusModel {
                             _mm256_loadu_ps(lyr.forget_b.as_ptr().add(i)),
                         ));
                         let h_prev = _mm256_loadu_ps(rec_st.add(i));
-                        let h_new = _mm256_fmadd_ps(a, h_prev, _mm256_mul_ps(_mm256_sub_ps(one_v, a), u));
+                        let h_new =
+                            _mm256_fmadd_ps(a, h_prev, _mm256_mul_ps(_mm256_sub_ps(one_v, a), u));
                         _mm256_storeu_ps(rec_st.add(i), h_new);
                         let o_gate = silu256_ps(_mm256_loadu_ps(ro.add(2 * D_MODEL + i)));
                         _mm256_storeu_ps(gt.add(i), _mm256_mul_ps(h_new, o_gate));
@@ -1025,7 +1113,10 @@ impl CernibundusModel {
                 while i < c_len * D_MODEL {
                     _mm256_storeu_ps(
                         ws.x.as_mut_ptr().add(i),
-                        _mm256_add_ps(_mm256_loadu_ps(ws.x.as_ptr().add(i)), _mm256_loadu_ps(ws.o_buf.as_ptr().add(i))),
+                        _mm256_add_ps(
+                            _mm256_loadu_ps(ws.x.as_ptr().add(i)),
+                            _mm256_loadu_ps(ws.o_buf.as_ptr().add(i)),
+                        ),
                     );
                     i += 8;
                 }
@@ -1049,7 +1140,10 @@ impl CernibundusModel {
                     let mut i = 0;
                     while i < D_FF {
                         let g = silu256_ps(_mm256_loadu_ps(gut.add(i)));
-                        _mm256_storeu_ps(fmt.add(i), _mm256_mul_ps(g, _mm256_loadu_ps(gut.add(D_FF + i))));
+                        _mm256_storeu_ps(
+                            fmt.add(i),
+                            _mm256_mul_ps(g, _mm256_loadu_ps(gut.add(D_FF + i))),
+                        );
                         i += 8;
                     }
                 }
@@ -1063,7 +1157,10 @@ impl CernibundusModel {
                 while i < c_len * D_MODEL {
                     _mm256_storeu_ps(
                         ws.x.as_mut_ptr().add(i),
-                        _mm256_add_ps(_mm256_loadu_ps(ws.x.as_ptr().add(i)), _mm256_loadu_ps(ws.o_buf.as_ptr().add(i))),
+                        _mm256_add_ps(
+                            _mm256_loadu_ps(ws.x.as_ptr().add(i)),
+                            _mm256_loadu_ps(ws.o_buf.as_ptr().add(i)),
+                        ),
                     );
                     i += 8;
                 }
@@ -1100,7 +1197,8 @@ impl CernibundusModel {
                     i += 8;
                 }
             }
-            st.last_x.copy_from_slice(&ws.x[(c_len - 1) * D_MODEL..c_len * D_MODEL]);
+            st.last_x
+                .copy_from_slice(&ws.x[(c_len - 1) * D_MODEL..c_len * D_MODEL]);
             st.tokens_seen += c_len as u64;
             pos += c_len;
         }
@@ -1134,7 +1232,7 @@ impl CernibundusModel {
             let wp = cw.fc1_w.as_ptr();
             let mut r = 0;
             while r < CERNO_HIDDEN {
-                let w0 = wp.add((r + 0) * D_MODEL);
+                let w0 = wp.add(r * D_MODEL);
                 let w1 = wp.add((r + 1) * D_MODEL);
                 let w2 = wp.add((r + 2) * D_MODEL);
                 let w3 = wp.add((r + 3) * D_MODEL);
@@ -1151,7 +1249,7 @@ impl CernibundusModel {
                     a3 = _mm256_fmadd_ps(_mm256_loadu_ps(w3.add(c)), xv, a3);
                     c += 8;
                 }
-                mid[r + 0] = hsum256_ps(a0);
+                mid[r] = hsum256_ps(a0);
                 mid[r + 1] = hsum256_ps(a1);
                 mid[r + 2] = hsum256_ps(a2);
                 mid[r + 3] = hsum256_ps(a3);
@@ -1170,7 +1268,11 @@ impl CernibundusModel {
                 let mut acc = _mm256_setzero_ps();
                 let mut c = 0;
                 while c < CERNO_HIDDEN {
-                    acc = _mm256_fmadd_ps(_mm256_loadu_ps(wk.add(c)), _mm256_loadu_ps(mp.add(c)), acc);
+                    acc = _mm256_fmadd_ps(
+                        _mm256_loadu_ps(wk.add(c)),
+                        _mm256_loadu_ps(mp.add(c)),
+                        acc,
+                    );
                     c += 8;
                 }
                 out_logits[offset + k] = hsum256_ps(acc) + cw.fc2_b[k];
@@ -1181,7 +1283,12 @@ impl CernibundusModel {
 
     #[cfg(target_arch = "x86_64")]
     #[target_feature(enable = "avx2,fma")]
-    unsafe fn probe_token_avx2(&self, st: &CernibundusState, token_id: u16, out_logits: &mut [f32; TOTAL_LOGITS]) {
+    unsafe fn probe_token_avx2(
+        &self,
+        st: &CernibundusState,
+        token_id: u16,
+        out_logits: &mut [f32; TOTAL_LOGITS],
+    ) {
         let tid = token_id as usize;
         assert!(tid < VOCAB_SIZE, "Invalid probe token_id {}", tid);
         let mut x = self.embed[tid];
@@ -1205,10 +1312,26 @@ impl CernibundusModel {
             let mut i = 0;
             while i < D_MODEL {
                 let mut v = _mm256_loadu_ps(lyr.conv_b.as_ptr().add(i));
-                v = _mm256_fmadd_ps(_mm256_loadu_ps(c0.add(i)), _mm256_loadu_ps(lyr.conv_w[0].as_ptr().add(i)), v);
-                v = _mm256_fmadd_ps(_mm256_loadu_ps(c1.add(i)), _mm256_loadu_ps(lyr.conv_w[1].as_ptr().add(i)), v);
-                v = _mm256_fmadd_ps(_mm256_loadu_ps(c2.add(i)), _mm256_loadu_ps(lyr.conv_w[2].as_ptr().add(i)), v);
-                v = _mm256_fmadd_ps(_mm256_loadu_ps(h_in.as_ptr().add(i)), _mm256_loadu_ps(lyr.conv_w[3].as_ptr().add(i)), v);
+                v = _mm256_fmadd_ps(
+                    _mm256_loadu_ps(c0.add(i)),
+                    _mm256_loadu_ps(lyr.conv_w[0].as_ptr().add(i)),
+                    v,
+                );
+                v = _mm256_fmadd_ps(
+                    _mm256_loadu_ps(c1.add(i)),
+                    _mm256_loadu_ps(lyr.conv_w[1].as_ptr().add(i)),
+                    v,
+                );
+                v = _mm256_fmadd_ps(
+                    _mm256_loadu_ps(c2.add(i)),
+                    _mm256_loadu_ps(lyr.conv_w[2].as_ptr().add(i)),
+                    v,
+                );
+                v = _mm256_fmadd_ps(
+                    _mm256_loadu_ps(h_in.as_ptr().add(i)),
+                    _mm256_loadu_ps(lyr.conv_w[3].as_ptr().add(i)),
+                    v,
+                );
                 _mm256_storeu_ps(h_conv.as_mut_ptr().add(i), silu256_ps(v));
                 i += 8;
             }
@@ -1238,7 +1361,10 @@ impl CernibundusModel {
             while i < D_MODEL {
                 _mm256_storeu_ps(
                     x.as_mut_ptr().add(i),
-                    _mm256_add_ps(_mm256_loadu_ps(x.as_ptr().add(i)), _mm256_loadu_ps(o_buf.as_ptr().add(i))),
+                    _mm256_add_ps(
+                        _mm256_loadu_ps(x.as_ptr().add(i)),
+                        _mm256_loadu_ps(o_buf.as_ptr().add(i)),
+                    ),
                 );
                 i += 8;
             }
@@ -1253,7 +1379,10 @@ impl CernibundusModel {
             i = 0;
             while i < D_FF {
                 let g = silu256_ps(_mm256_loadu_ps(gu.as_ptr().add(i)));
-                _mm256_storeu_ps(ffn_mid.as_mut_ptr().add(i), _mm256_mul_ps(g, _mm256_loadu_ps(gu.as_ptr().add(D_FF + i))));
+                _mm256_storeu_ps(
+                    ffn_mid.as_mut_ptr().add(i),
+                    _mm256_mul_ps(g, _mm256_loadu_ps(gu.as_ptr().add(D_FF + i))),
+                );
                 i += 8;
             }
 
@@ -1263,7 +1392,10 @@ impl CernibundusModel {
             while i < D_MODEL {
                 _mm256_storeu_ps(
                     x.as_mut_ptr().add(i),
-                    _mm256_add_ps(_mm256_loadu_ps(x.as_ptr().add(i)), _mm256_loadu_ps(ffn_out.as_ptr().add(i))),
+                    _mm256_add_ps(
+                        _mm256_loadu_ps(x.as_ptr().add(i)),
+                        _mm256_loadu_ps(ffn_out.as_ptr().add(i)),
+                    ),
                 );
                 i += 8;
             }
@@ -1309,7 +1441,8 @@ fn read_f32_slice(r: &mut impl Read, dst: &mut [f32]) {
     #[cfg(target_endian = "little")]
     {
         let byte_len = dst.len() * 4;
-        let slice = unsafe { std::slice::from_raw_parts_mut(dst.as_mut_ptr() as *mut u8, byte_len) };
+        let slice =
+            unsafe { std::slice::from_raw_parts_mut(dst.as_mut_ptr() as *mut u8, byte_len) };
         r.read_exact(slice).unwrap();
     }
     #[cfg(not(target_endian = "little"))]
@@ -1356,7 +1489,11 @@ fn load_model(path: &str) -> CernibundusModel {
     let _reserved = read_u32(&mut r);
 
     assert_eq!(magic, CERNO_MAGIC, "Invalid .cerno magic");
-    assert!(version == 1 || version == 2, "Unsupported .cerno version {}", version);
+    assert!(
+        version == 1 || version == 2,
+        "Unsupported .cerno version {}",
+        version
+    );
     assert_eq!(vocab_sz, VOCAB_SIZE, "Mismatched VOCAB_SIZE");
     assert_eq!(d_model, D_MODEL, "Mismatched D_MODEL");
     assert_eq!(d_ff, D_FF, "Mismatched D_FF");
@@ -1371,9 +1508,9 @@ fn load_model(path: &str) -> CernibundusModel {
 
     let expected_dilations = [1usize, 2, 4, 8];
     let mut layers = Vec::with_capacity(NUM_LAYERS);
-    for l in 0..NUM_LAYERS {
+    for (l, &expected_d) in expected_dilations.iter().enumerate() {
         let dilation = read_u32(&mut r) as usize;
-        assert_eq!(dilation, expected_dilations[l], "Unexpected dilation at layer {}", l);
+        assert_eq!(dilation, expected_d, "Unexpected dilation at layer {}", l);
         let mut norm1_w = [0.0f32; D_MODEL];
         read_f32_slice(&mut r, &mut norm1_w);
         let mut conv_w = [[0.0f32; D_MODEL]; 4];
@@ -1426,7 +1563,11 @@ fn load_model(path: &str) -> CernibundusModel {
     let mut cernos = Vec::with_capacity(NUM_CERNOS);
     for _ in 0..NUM_CERNOS {
         let num_classes = read_u32(&mut r) as usize;
-        assert!(num_classes > 0 && num_classes <= MAX_CLASSES, "Invalid num_classes {}", num_classes);
+        assert!(
+            num_classes > 0 && num_classes <= MAX_CLASSES,
+            "Invalid num_classes {}",
+            num_classes
+        );
         total_cls += num_classes;
         let mut norm_w = [0.0f32; D_MODEL];
         read_f32_slice(&mut r, &mut norm_w);
@@ -1450,7 +1591,11 @@ fn load_model(path: &str) -> CernibundusModel {
     }
     assert_eq!(total_cls, TOTAL_LOGITS, "Mismatched total logits");
     let mut extra = [0u8; 1];
-    assert_eq!(r.read(&mut extra).unwrap(), 0, "Unexpected trailing bytes in .cerno");
+    assert_eq!(
+        r.read(&mut extra).unwrap(),
+        0,
+        "Unexpected trailing bytes in .cerno"
+    );
 
     CernibundusModel {
         version,
@@ -1462,9 +1607,11 @@ fn load_model(path: &str) -> CernibundusModel {
 }
 
 fn contains_ci(hay: &str, needle: &str) -> bool {
-    hay.to_ascii_lowercase().contains(&needle.to_ascii_lowercase())
+    hay.to_ascii_lowercase()
+        .contains(&needle.to_ascii_lowercase())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn reconcile_domain_anchors(
     tail_str: &str,
     best_s: &mut usize,
@@ -1555,7 +1702,9 @@ fn reconcile_domain_anchors(
     ]
     .iter()
     .any(|p| contains_ci(tail_str, p))
-        || (contains_ci(tail_str, ".git/") && contains_ci(tail_str, ".lock") && contains_ci(tail_str, "file exists"));
+        || (contains_ci(tail_str, ".git/")
+            && contains_ci(tail_str, ".lock")
+            && contains_ci(tail_str, "file exists"));
 
     if auth_anchor {
         *auth_req = true;
@@ -1592,10 +1741,16 @@ fn reconcile_domain_anchors(
     if !auth_anchor && (auth_margin < 4.5 || benign_local_error || local_fs_perm_denied) {
         *auth_req = false;
     }
-    if !disk_anchor && !oom_anchor && (rk_margin < 4.5 || benign_local_error || local_fs_perm_denied) {
+    if !disk_anchor
+        && !oom_anchor
+        && (rk_margin < 4.5 || benign_local_error || local_fs_perm_denied)
+    {
         *rk_idx = 0;
     }
-    if !merge_conflict_anchor && !rejected_or_lock_anchor && (gc_margin < 4.5 || benign_local_error || local_fs_perm_denied) {
+    if !merge_conflict_anchor
+        && !rejected_or_lock_anchor
+        && (gc_margin < 4.5 || benign_local_error || local_fs_perm_denied)
+    {
         *gc_idx = 0;
     }
 
@@ -1619,7 +1774,9 @@ fn reconcile_domain_anchors(
     if has_sq {
         let d_pos = tail_str.rfind("DONE job=");
         let f_pos = tail_str.rfind("FAILED reason=");
-        let q_pos = tail_str.rfind("QUIET job=").or_else(|| tail_str.rfind("WATCHER_LOST "));
+        let q_pos = tail_str
+            .rfind("QUIET job=")
+            .or_else(|| tail_str.rfind("WATCHER_LOST "));
         let mut win_type = 0usize;
         let mut best_pos = 0usize;
         if let Some(p) = d_pos {
@@ -1682,9 +1839,21 @@ fn reconcile_domain_anchors(
     }
 }
 
-fn run_cli_sift(model: &CernibundusModel, ws: &mut CernibundusWorkspace, text: &str, dt_ms: f32, is_stderr: bool) {
+fn run_cli_sift(
+    model: &CernibundusModel,
+    ws: &mut CernibundusWorkspace,
+    text: &str,
+    dt_ms: f32,
+    is_stderr: bool,
+) {
     let t0 = Instant::now();
-    let state_names = ["RUNNING", "SUCCEEDED", "FAILED", "NEEDS_INPUT", "STUCK_LOOP"];
+    let state_names = [
+        "RUNNING",
+        "SUCCEEDED",
+        "FAILED",
+        "NEEDS_INPUT",
+        "STUCK_LOOP",
+    ];
     let outcome_names = ["IN_PROGRESS", "PASS", "FAIL"];
     let rk_names = ["NORMAL", "OOM_KILLED", "DISK_FULL"];
     let gc_names = ["NORMAL", "MERGE_CONFLICT", "REJECTED_OR_LOCK"];
@@ -1857,7 +2026,10 @@ fn main() {
     if args[2] == "--sift" {
         let text = args.get(3).map(|s| s.as_str()).unwrap_or("");
         let dt_ms: f32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(0.0);
-        let is_stderr: bool = args.get(5).map(|s| s == "1" || s == "true").unwrap_or(false);
+        let is_stderr: bool = args
+            .get(5)
+            .map(|s| s == "1" || s == "true")
+            .unwrap_or(false);
         run_cli_sift(&model, &mut ws, text, dt_ms, is_stderr);
         return;
     }
@@ -1904,10 +2076,19 @@ fn main() {
             }
             model.probe_token_avx2(&st_single, toks[seq_len - 1], &mut probe_logits);
             model.step_trunk_token_avx2(&mut st_single, toks[seq_len - 1]);
-            model.eval_cerno_bank_avx2(&st_single.pool_state, &st_single.last_x, &model.cernos, &mut single_logits);
+            model.eval_cerno_bank_avx2(
+                &st_single.pool_state,
+                &st_single.last_x,
+                &model.cernos,
+                &mut single_logits,
+            );
         }
 
-        let target_ref = if model.version == 2 { &ref_int8 } else { &ref_fp32 };
+        let target_ref = if model.version == 2 {
+            &ref_int8
+        } else {
+            &ref_fp32
+        };
         for i in 0..TOTAL_LOGITS {
             let df = (out_logits[i] - ref_fp32[i]).abs();
             if df > max_abs_diff_vs_fp32 {
@@ -1966,7 +2147,10 @@ fn main() {
         if got_toks == exp_toks {
             parser_matches += 1;
         } else {
-            eprintln!("Parser mismatch on case {}: got={:?} exp={:?}", pc, got_toks, exp_toks);
+            eprintln!(
+                "Parser mismatch on case {}: got={:?} exp={:?}",
+                pc, got_toks, exp_toks
+            );
         }
     }
 
@@ -2062,11 +2246,20 @@ fn main() {
     let cerno_counts = [1usize, 5, 10, 50, 100];
     let mut cerno_us = [0.0f64; 5];
     for (hc, &nh) in cerno_counts.iter().enumerate() {
-        let it = if nh > 10 { iters_cernos / 5 } else { iters_cernos };
+        let it = if nh > 10 {
+            iters_cernos / 5
+        } else {
+            iters_cernos
+        };
         let t0 = Instant::now();
         unsafe {
             for _ in 0..it {
-                model.eval_cerno_bank_avx2(&st.pool_state, &st.last_x, &distinct_cernos[..nh], &mut logits_many);
+                model.eval_cerno_bank_avx2(
+                    &st.pool_state,
+                    &st.last_x,
+                    &distinct_cernos[..nh],
+                    &mut logits_many,
+                );
                 std::hint::black_box(&logits_many);
             }
         }
@@ -2078,13 +2271,31 @@ fn main() {
         "  \"engine\": \"cernibundus_rust_avx2_{}\",",
         if model.version == 2 { "int8" } else { "fp32" }
     );
-    println!("  \"parser_differential_cases\": \"{}/{}\",", parser_matches, num_parser_cases);
-    println!("  \"max_abs_logit_diff_vs_ref\": {:.6},", max_abs_diff_vs_ref);
-    println!("  \"max_abs_logit_diff_vs_pytorch_fp32\": {:.6},", max_abs_diff_vs_fp32);
-    println!("  \"max_chunk_vs_single_diff\": {:.6},", max_chunk_vs_single_diff);
+    println!(
+        "  \"parser_differential_cases\": \"{}/{}\",",
+        parser_matches, num_parser_cases
+    );
+    println!(
+        "  \"max_abs_logit_diff_vs_ref\": {:.6},",
+        max_abs_diff_vs_ref
+    );
+    println!(
+        "  \"max_abs_logit_diff_vs_pytorch_fp32\": {:.6},",
+        max_abs_diff_vs_fp32
+    );
+    println!(
+        "  \"max_chunk_vs_single_diff\": {:.6},",
+        max_chunk_vs_single_diff
+    );
     println!("  \"max_probe_vs_step_diff\": {:.6},", max_probe_diff);
-    println!("  \"top1_parity_matches\": \"{}/{}\",", top1_matches, num_vecs);
-    println!("  \"state_bytes\": {},", std::mem::size_of::<CernibundusState>());
+    println!(
+        "  \"top1_parity_matches\": \"{}/{}\",",
+        top1_matches, num_vecs
+    );
+    println!(
+        "  \"state_bytes\": {},",
+        std::mem::size_of::<CernibundusState>()
+    );
     println!("  \"trunk_1B_step_us\": {:.3},", trunk_1b_us);
     println!("  \"step_1B_with_5cernos_us\": {:.3},", full_1b_us);
     println!("  \"probe_silence_1B_nonmutating_us\": {:.3},", probe_1b_us);

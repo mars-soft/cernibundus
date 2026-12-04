@@ -25,17 +25,22 @@ import json
 import os
 from pathlib import Path
 import struct
+import sys
 
-os.environ["CUDA_VISIBLE_DEVICES"] = ""
-os.environ["HIP_VISIBLE_DEVICES"] = ""
-os.environ["ROCR_VISIBLE_DEVICES"] = ""
+CODE_DIR = Path(__file__).resolve().parent
+if str(CODE_DIR) not in sys.path:
+    sys.path.insert(0, str(CODE_DIR))
 
-import numpy as np
-import torch
+from rsi_device_env import apply_cpu_only_env  # noqa: E402
 
-from dataset import generate_stream_samples
-from models import CERNO_SPECS, CernibundusSSM, upgrade_state_dict_to_cernos
-from stream_tokenizer import (
+apply_cpu_only_env()
+
+import numpy as np  # noqa: E402
+import torch  # noqa: E402
+
+from dataset import generate_stream_samples  # noqa: E402
+from models import CERNO_SPECS, CernibundusSSM, upgrade_state_dict_to_cernos  # noqa: E402
+from stream_tokenizer import (  # noqa: E402
     RollingStreamTokenizer,
     StatefulStreamParser,
     StreamChunk,
@@ -92,6 +97,10 @@ def build_fake_quant_int8_model(model: CernibundusSSM) -> CernibundusSSM:
             layer.ffn.down.weight.copy_(_fake_quantize_int8_weight(layer.ffn.down.weight))
         m_q.pooler.gv_proj.weight.copy_(_fake_quantize_int8_weight(m_q.pooler.gv_proj.weight))
         m_q.pooler.mix_proj.weight.copy_(_fake_quantize_int8_weight(m_q.pooler.mix_proj.weight))
+        if hasattr(m_q, "cmd_attn"):
+            m_q.cmd_attn.q.weight.copy_(_fake_quantize_int8_weight(m_q.cmd_attn.q.weight))
+            m_q.cmd_attn.kv.weight.copy_(_fake_quantize_int8_weight(m_q.cmd_attn.kv.weight))
+            m_q.cmd_attn.o_proj.weight.copy_(_fake_quantize_int8_weight(m_q.cmd_attn.o_proj.weight))
     return m_q
 
 
@@ -180,14 +189,27 @@ def build_adversarial_parser_cases() -> list[list[tuple[bytes, bool, float, bool
     ]
 
 
+def _write_command_attention(f, cmd_attn, quantize_int8: bool) -> None:
+    """Write CommandAttention section matching native/c/command_attention.inc.c:cmd_attn_load."""
+    _write_f32(f, cmd_attn.norm.weight)
+    _write_linear(f, cmd_attn.q.weight, quantize_int8)
+    _write_linear(f, cmd_attn.kv.weight, quantize_int8)
+    _write_f32(f, cmd_attn.q_norm.weight)
+    _write_f32(f, cmd_attn.k_norm.weight)
+    _write_f32(f, cmd_attn.scale.reshape(-1))
+    _write_linear(f, cmd_attn.o_proj.weight, quantize_int8)
+
+
 def export_cerno_file(model: CernibundusSSM, out_path: Path, quantize_int8: bool = False) -> int:
-    """Serialize `CernibundusSSM` into `.cerno` binary format (v1=FP32, v2=INT8, flags=1 pre-folded)."""
+    """Serialize `CernibundusSSM` into `.cerno` binary format (v1=FP32, v2=INT8, flags=1|2)."""
     model.eval()
     version = 2 if quantize_int8 else 1
     d_model = model.d_model
     d_ff = model.layers[0].ffn.down.weight.shape[1]
     num_layers = model.num_layers
     num_cernos = len(CERNO_ORDER)
+    has_cmd_attn = hasattr(model, "cmd_attn")
+    flags = 1 | (2 if has_cmd_attn else 0)
 
     tmp_path = out_path.with_suffix(out_path.suffix + f".tmp.{os.getpid()}")
     with tmp_path.open("wb") as f:
@@ -200,7 +222,7 @@ def export_cerno_file(model: CernibundusSSM, out_path: Path, quantize_int8: bool
             d_ff,
             num_layers,
             num_cernos,
-            1,           # flags = 1 (cerno head fc1_w pre-folded with norm_w for zero-copy mmap!)
+            flags,
         )
         f.write(header)
 
@@ -239,6 +261,9 @@ def export_cerno_file(model: CernibundusSSM, out_path: Path, quantize_int8: bool
             _write_f32(f, fc1_w)                # Pre-folded Linear1 [48, 192]
             _write_f32(f, cerno_seq[3].weight)  # Linear2 [n_cls, 48]
             _write_f32(f, cerno_seq[3].bias)    # Linear2 bias [n_cls]
+
+        if has_cmd_attn:
+            _write_command_attention(f, model.cmd_attn, quantize_int8)
 
         f.flush()
         os.fsync(f.fileno())

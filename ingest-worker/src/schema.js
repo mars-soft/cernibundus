@@ -22,7 +22,7 @@ const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
 const INTERRUPT_REASON_RE = /^[a-z0-9_.+\-]{1,64}$/;
 const ALERT_EVENT_RE = /^[a-z0-9_.\-]{1,32}$/;
 
-const VALID_ALERT_LEVELS = new Set(["confirmed", "suspicion", "info"]);
+const VALID_ALERT_LEVELS = new Set(["confirmed", "suspicion", "warning", "info"]);
 const VALID_CHANNELS = new Set(["stdout", "stderr", "unknown"]);
 const VALID_CHUNK_CHANNELS = new Set(["stdout", "stderr"]);
 const VALID_OS = new Set(["linux", "macos", "unix", "windows"]);

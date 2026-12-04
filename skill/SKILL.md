@@ -23,8 +23,20 @@ cerno watch --monitor --log /tmp/run.log -- <cmd> [args...]
 # Fail-fast variant: terminate the command early on confirmed mid-stream failure.
 cerno watch --monitor --log /tmp/run.log --fail-fast -- <cmd> [args...]
 
-# Exit-based harness variant (Antigravity / T3 Code background runs):
-# exit cleanly on server_ready (rc=0, --keep-alive keeps server up) or confirmed mid_stream_fail (rc=1).
+# Exit-based harness variant (Antigravity / Codex / T3 Code background runs):
+# - server_ready: exits rc=0 (--keep-alive keeps server up).
+# - mid_stream_fail:suspicion: wakes immediately (rc=1, process_alive=true, child_pid=<pid>, resume_offset=<byte>)
+#   WITHOUT killing the command so the agent can inspect <log> and decide whether to kill
+#   child_pid or continue watching (`cerno tail --monitor --wake-on-alert -c +<resume_offset> -F --pid <pid> <log>`).
+#   Always pass `--log <file>` so post-wake output continues draining to disk.
+# - stall:warning (`cerno.stall_warning`): wakes non-destructively (rc=1, process_alive=true, child_pid=<pid>,
+#   resume_offset=<byte>) after `--stall-timeout` (default 180s for both `watch --monitor --wake-on-alert` and
+#   `tail --monitor --wake-on-alert`; 3x = 540s ceiling for silent busy-CPU loops; `--stall-timeout 0` disables).
+#   The command (or `--pid` in tail mode) stays alive; inspect `<log>` and either terminate `child_pid` or re-attach
+#   with `cerno tail --monitor --wake-on-alert -c +<resume_offset> -F --pid <pid> <log>`.
+#   Confirmed strict 0-CPU local untimed deadlocks still terminate early (`cerno.stall`, rc=124).
+# - mid_stream_fail:confirmed: exits rc=1 (reaps child unless --keep-alive or `cerno tail`).
+#   Adding `--fail-fast` with `--wake-on-alert` skips non-destructive suspicion/stall detach so confirmed failure/deadlock kills the child.
 cerno watch --monitor --wake-on-alert --keep-alive --log /tmp/srv.log -- <server_cmd>
 cerno tail --monitor --wake-on-alert -F --pid <pid> /tmp/run.log
 
@@ -45,7 +57,7 @@ cerno tail --monitor -F --pid <pid> /tmp/run.log
    - `ship-queue` requires an active `ship-queue watch <JOB>` or `tail -F .../jobs/<ID>/log` watcher process (explicitly allowed by `cerno-monitor-guard`).
    - Always run `ship-queue watch <JOB>` as instructed by `ship-queue`, or use `cerno ship-watch <JOB>` to inspect a snapshot.
 3. **Run Long Follow Modes in `Monitor` or Background**:
-   - Foreground Bash tool calls often time out at 120s. Run long `cerno watch --monitor` / `cerno tail --monitor -F` commands inside `Monitor` (default unlimited wait, stall-kill disabled) or as background tasks.
+   - Foreground Bash tool calls often time out at 120s. Run long `cerno watch --monitor` / `cerno tail --monitor -F` commands inside `Monitor` (streaming mode: unlimited wait, non-destructive `stall:warning` alerts without stall-kill) or as background tasks with `--wake-on-alert` (exits rc=1 non-destructively on `stall:warning` after `--stall-timeout`, default 180s, `--stall-timeout 0` to disable).
 
 ---
 

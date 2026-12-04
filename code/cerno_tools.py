@@ -42,7 +42,6 @@ import torch
 from models import (
     CERNO_DOT_NAMES,
     CernibundusSSM,
-    StreamState,
     normalize_cerno_name,
     upgrade_state_dict_to_cernos,
 )

@@ -96,7 +96,7 @@ async function enforceRateLimit(binding, key, scope) {
     throw new HttpError(503, "rate_limiter_unconfigured", `Rate limiter '${scope}' unavailable.`);
   }
   const res = await binding.limit({ key });
-  if (!res || !res.success) {
+  if (!res?.success) {
     throw new HttpError(429, "rate_limited", `Rate limit exceeded (${scope}).`);
   }
 }
@@ -212,8 +212,8 @@ async function handleIngest(request, env) {
   // Global write circuit breaker (only charged on genuine new R2 writes — H1/H2)
   await enforceRateLimit(env.RL_GLOBAL, "global:r2-write", "global");
 
-  const colo = request.cf && request.cf.colo ? String(request.cf.colo) : "unknown";
-  const asn = request.cf && request.cf.asn ? String(request.cf.asn) : "0";
+  const colo = request.cf?.colo ? String(request.cf.colo) : "unknown";
+  const asn = request.cf?.asn ? String(request.cf.asn) : "0";
   const sourceHmac = await hmacHex16(env.CERNO_SOURCE_HMAC_KEY, `${ipWide}|${asn}`);
 
   const putRes = await env.TELEMETRY_BUCKET.put(key, cleanGz, {
@@ -365,7 +365,7 @@ export default {
         const extra = err.status === 429 ? { "Retry-After": "60" } : {};
         return jsonResp(err.status, { error: err.code, message: err.message }, extra);
       }
-      console.error("cerno-ingest unhandled error:", err && err.stack ? err.stack : String(err));
+      console.error("cerno-ingest unhandled error:", err?.stack ? err.stack : String(err));
       return jsonResp(500, { error: "internal_error" });
     }
   },

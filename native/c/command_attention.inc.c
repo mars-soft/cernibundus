@@ -88,34 +88,151 @@ static void cmd_attn_write(const CmdAttnWeights *w, CernibundusState *st, const 
     memcpy(st->cmd_v[slot], kv + D_MODEL, D_MODEL * sizeof(float));
 }
 
-static void cmd_attn_read(const CmdAttnWeights *w, const CernibundusState *st, float *x) {
+static void cmd_attn_read_vec_scores(
+    const CmdAttnWeights *w,
+    const CernibundusState *st,
+    const float *q_raw,
+    float *mixed
+) {
     const int count = st->command_tokens;
-    float h[D_MODEL], q_raw[D_MODEL], q[D_MODEL], mixed[D_MODEL], out[D_MODEL];
+    float q[D_MODEL];
     float p[CERNO_MAX_COMMAND_TOKENS];
-    rmsnorm_f32(h, x, w->norm_w, D_MODEL);
-    matvec_exec(q_raw, &w->q, h);
     for (int head = 0; head < CMD_ATTN_HEADS; ++head) {
         const int at = head * CMD_ATTN_HEAD_DIM;
         rmsnorm_f32(q + at, q_raw + at, w->q_norm_w, CMD_ATTN_HEAD_DIM);
+        const float qks = w->qk_scale[head];
         float top = -INFINITY;
-        for (int j = 0; j < count; ++j) {
-            p[j] = cmd_attn_dot(q + at, st->cmd_k[j] + at) * w->qk_scale[head];
-            if (p[j] > top) top = p[j];
+        int j = 0;
+        const float *qh = q + at;
+        __m256 q0 = _mm256_loadu_ps(qh + 0);
+        __m256 q1 = _mm256_loadu_ps(qh + 8);
+        __m256 q2 = _mm256_loadu_ps(qh + 16);
+        __m256 q3 = _mm256_loadu_ps(qh + 24);
+        __m256 q4 = _mm256_loadu_ps(qh + 32);
+        __m256 q5 = _mm256_loadu_ps(qh + 40);
+        for (; j + 3 < count; j += 4) {
+            const float *k0 = st->cmd_k[j + 0] + at;
+            const float *k1 = st->cmd_k[j + 1] + at;
+            const float *k2 = st->cmd_k[j + 2] + at;
+            const float *k3 = st->cmd_k[j + 3] + at;
+            __m256 d0 = _mm256_mul_ps(q0, _mm256_loadu_ps(k0 + 0));
+            __m256 d1 = _mm256_mul_ps(q0, _mm256_loadu_ps(k1 + 0));
+            __m256 d2 = _mm256_mul_ps(q0, _mm256_loadu_ps(k2 + 0));
+            __m256 d3 = _mm256_mul_ps(q0, _mm256_loadu_ps(k3 + 0));
+            d0 = _mm256_fmadd_ps(q1, _mm256_loadu_ps(k0 + 8), d0);
+            d1 = _mm256_fmadd_ps(q1, _mm256_loadu_ps(k1 + 8), d1);
+            d2 = _mm256_fmadd_ps(q1, _mm256_loadu_ps(k2 + 8), d2);
+            d3 = _mm256_fmadd_ps(q1, _mm256_loadu_ps(k3 + 8), d3);
+            d0 = _mm256_fmadd_ps(q2, _mm256_loadu_ps(k0 + 16), d0);
+            d1 = _mm256_fmadd_ps(q2, _mm256_loadu_ps(k1 + 16), d1);
+            d2 = _mm256_fmadd_ps(q2, _mm256_loadu_ps(k2 + 16), d2);
+            d3 = _mm256_fmadd_ps(q2, _mm256_loadu_ps(k3 + 16), d3);
+            d0 = _mm256_fmadd_ps(q3, _mm256_loadu_ps(k0 + 24), d0);
+            d1 = _mm256_fmadd_ps(q3, _mm256_loadu_ps(k1 + 24), d1);
+            d2 = _mm256_fmadd_ps(q3, _mm256_loadu_ps(k2 + 24), d2);
+            d3 = _mm256_fmadd_ps(q3, _mm256_loadu_ps(k3 + 24), d3);
+            d0 = _mm256_fmadd_ps(q4, _mm256_loadu_ps(k0 + 32), d0);
+            d1 = _mm256_fmadd_ps(q4, _mm256_loadu_ps(k1 + 32), d1);
+            d2 = _mm256_fmadd_ps(q4, _mm256_loadu_ps(k2 + 32), d2);
+            d3 = _mm256_fmadd_ps(q4, _mm256_loadu_ps(k3 + 32), d3);
+            d0 = _mm256_fmadd_ps(q5, _mm256_loadu_ps(k0 + 40), d0);
+            d1 = _mm256_fmadd_ps(q5, _mm256_loadu_ps(k1 + 40), d1);
+            d2 = _mm256_fmadd_ps(q5, _mm256_loadu_ps(k2 + 40), d2);
+            d3 = _mm256_fmadd_ps(q5, _mm256_loadu_ps(k3 + 40), d3);
+            float s0 = hsum256_ps(d0) * qks;
+            float s1 = hsum256_ps(d1) * qks;
+            float s2 = hsum256_ps(d2) * qks;
+            float s3 = hsum256_ps(d3) * qks;
+            p[j + 0] = s0; if (s0 > top) top = s0;
+            p[j + 1] = s1; if (s1 > top) top = s1;
+            p[j + 2] = s2; if (s2 > top) top = s2;
+            p[j + 3] = s3; if (s3 > top) top = s3;
         }
-        float sum = 0.0f;
-        for (int j = 0; j < count; ++j) {
+        for (; j < count; ++j) {
+            float s = cmd_attn_dot(qh, st->cmd_k[j] + at) * qks;
+            p[j] = s;
+            if (s > top) top = s;
+        }
+        __m256 top_v = _mm256_set1_ps(top);
+        __m256 sum_v = _mm256_setzero_ps();
+        j = 0;
+        for (; j + 7 < count; j += 8) {
+            __m256 ev = exp256_ps(_mm256_sub_ps(_mm256_loadu_ps(p + j), top_v));
+            _mm256_storeu_ps(p + j, ev);
+            sum_v = _mm256_add_ps(sum_v, ev);
+        }
+        float sum = hsum256_ps(sum_v);
+        for (; j < count; ++j) {
             p[j] = expf(p[j] - top);
             sum += p[j];
         }
-        for (int j = 0; j < count; ++j) p[j] /= sum;
-        for (int i = 0; i < CMD_ATTN_HEAD_DIM; ++i) mixed[at + i] = 0.0f;
-        for (int j = 0; j < count; ++j) {
+        const float inv_sum = 1.0f / sum;
+        __m256 m0 = _mm256_setzero_ps(), m1 = _mm256_setzero_ps(), m2 = _mm256_setzero_ps();
+        __m256 m3 = _mm256_setzero_ps(), m4 = _mm256_setzero_ps(), m5 = _mm256_setzero_ps();
+        for (j = 0; j < count; ++j) {
+            __m256 wv = _mm256_set1_ps(p[j] * inv_sum);
             const float *v = st->cmd_v[j] + at;
-            for (int i = 0; i < CMD_ATTN_HEAD_DIM; ++i) mixed[at + i] += p[j] * v[i];
+            m0 = _mm256_fmadd_ps(wv, _mm256_loadu_ps(v + 0), m0);
+            m1 = _mm256_fmadd_ps(wv, _mm256_loadu_ps(v + 8), m1);
+            m2 = _mm256_fmadd_ps(wv, _mm256_loadu_ps(v + 16), m2);
+            m3 = _mm256_fmadd_ps(wv, _mm256_loadu_ps(v + 24), m3);
+            m4 = _mm256_fmadd_ps(wv, _mm256_loadu_ps(v + 32), m4);
+            m5 = _mm256_fmadd_ps(wv, _mm256_loadu_ps(v + 40), m5);
         }
+        _mm256_storeu_ps(mixed + at + 0, m0);
+        _mm256_storeu_ps(mixed + at + 8, m1);
+        _mm256_storeu_ps(mixed + at + 16, m2);
+        _mm256_storeu_ps(mixed + at + 24, m3);
+        _mm256_storeu_ps(mixed + at + 32, m4);
+        _mm256_storeu_ps(mixed + at + 40, m5);
     }
+}
+
+static void cmd_attn_read(const CmdAttnWeights *w, const CernibundusState *st, float *x) {
+    float h[D_MODEL], q_raw[D_MODEL], mixed[D_MODEL], out[D_MODEL];
+    rmsnorm_f32(h, x, w->norm_w, D_MODEL);
+    matvec_exec(q_raw, &w->q, h);
+    cmd_attn_read_vec_scores(w, st, q_raw, mixed);
     matvec_exec(out, &w->o_proj, mixed);
-    for (int i = 0; i < D_MODEL; ++i) x[i] += out[i];
+    for (int i = 0; i < D_MODEL; i += 8) {
+        _mm256_storeu_ps(x + i, _mm256_add_ps(_mm256_loadu_ps(x + i), _mm256_loadu_ps(out + i)));
+    }
+}
+
+static void cmd_attn_chunk(
+    const CernibundusModel *model,
+    CernibundusState *st,
+    float *x_chunk,
+    int c_len,
+    uint64_t base_pos
+) {
+    if (!model->cmd_attn.present || st->command_tokens <= 0 || c_len <= 0) return;
+    const uint64_t read_start = CMD_ATTN_FRAME + (uint64_t)st->command_tokens;
+    int t = 0;
+    while (t < c_len && base_pos + (uint64_t)t < read_start) {
+        cmd_attn_step(model, st, x_chunk + (size_t)t * D_MODEL, base_pos + (uint64_t)t);
+        ++t;
+    }
+    const int n_read = c_len - t;
+    if (n_read <= 0) return;
+    if (n_read == 1) {
+        cmd_attn_read(&model->cmd_attn, st, x_chunk + (size_t)t * D_MODEL);
+        return;
+    }
+    const CmdAttnWeights *w = &model->cmd_attn;
+    CernibundusWorkspace *ws = model->ws;
+    float *xr = x_chunk + (size_t)t * D_MODEL;
+    for (int k = 0; k < n_read; ++k) {
+        rmsnorm_f32(ws->h_in + (size_t)k * D_MODEL, xr + (size_t)k * D_MODEL, w->norm_w, D_MODEL);
+    }
+    matchunk_exec(ws->h_conv, &w->q, ws->h_in, n_read);
+    for (int k = 0; k < n_read; ++k) {
+        cmd_attn_read_vec_scores(w, st, ws->h_conv + (size_t)k * D_MODEL, ws->gated + (size_t)k * D_MODEL);
+    }
+    matchunk_exec(ws->o_buf, &w->o_proj, ws->gated, n_read);
+    for (int i = 0; i < n_read * D_MODEL; i += 8) {
+        _mm256_storeu_ps(xr + i, _mm256_add_ps(_mm256_loadu_ps(xr + i), _mm256_loadu_ps(ws->o_buf + i)));
+    }
 }
 
 /* Stepping paths (token and chunk): write a slot at a command position, read at an output position. */

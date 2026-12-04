@@ -101,15 +101,6 @@ def _compute_class_report(
     }
 
 
-def _compute_macro_f1_and_recalls(
-    preds: list[int],
-    targets: list[int],
-    num_classes: int,
-) -> tuple[float, dict[int, float]]:
-    rep = _compute_class_report(preds, targets, num_classes)
-    return rep["macro_f1"], rep["recalls"]
-
-
 def _compute_group_bootstrap_cis(
     all_preds: dict[str, list[int]],
     all_targets: dict[str, list[int]],

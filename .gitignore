@@ -3,6 +3,9 @@ runs/
 *.pt
 *.pth
 *.cerno
+*.cerno.cutoffs
+!models/cernibundus_ssm.int8.cerno
+!models/cernibundus_ssm.int8.cerno.cutoffs
 *.npz
 *.npy
 *.bin
@@ -35,3 +38,4 @@ actual
 *.bak
 .DS_Store
 ingest-worker/.wrangler/
+.playbook/

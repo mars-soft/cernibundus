@@ -25,9 +25,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
-from typing import Sequence
+from typing import TYPE_CHECKING, Sequence
 
-import torch
+if TYPE_CHECKING:
+    import torch
 
 PAD_ID = 256
 BOS_ID = 257
@@ -381,6 +382,8 @@ class RollingStreamTokenizer:
         device: torch.device | str = "cpu",
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Left-pad a batch of token sequences so the most recent tail tokens align at the end."""
+        import torch
+
         max_seq = max((len(seq) for seq in batch_ids), default=2)
         if pad_to_multiple > 1:
             rem = max_seq % pad_to_multiple
