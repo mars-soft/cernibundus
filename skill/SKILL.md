@@ -5,7 +5,7 @@ description: O(1) semantic stream sifting and process/log watching (`cerno` CLI 
 
 # Cernibundus (`cerno`) — Semantic Stream Sifting & Monitor Supervisor Skill
 
-**Cernibundus** (`s4_preeos_v4` INT8 command-attention $O(1)$ associative recurrence trunk + specialist `cerno` heads) sifts `stdout`/`stderr` streams and log files in $O(1)$ memory with **zero text generation** and **zero polling loops**.
+**Cernibundus** (S4-family INT8 Command-Attention $O(1)$ associative recurrence trunk + specialist `cerno` heads) sifts `stdout`/`stderr` streams and log files in $O(1)$ memory with **zero text generation** and **zero polling loops**.
 
 ## Primary Pattern for Claude `Monitor` (and Background Runs)
 

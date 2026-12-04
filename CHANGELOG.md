@@ -1,0 +1,72 @@
+# Changelog
+
+All notable public releases, runtime changes, and verified model promotions for **Cernibundus (`cerno`)** are documented in this file.
+
+## [2026-12-04] — Model `s19_soup_123` (`sha256: e50fb08660d5`) & Release Docs Sync Gate
+
+### Model Update
+- **Promoted `s19_soup_123` (`models/cernibundus_ssm.int8.cerno` `sha256: e50fb08660d5`):** 3-way FP32 continual-learning model soup quantized to W8A32 INT8 (`2.3 MB`) with calibrated sidecar `models/cernibundus_ssm.int8.cerno.cutoffs` (`eof_threshold=0.6800`, `sift_threshold=0.6300`, `susp_thresh=0.7800`, `susp_margin=1.2700`, `conf_thresh=0.9900`, `conf_margin=4.6000`).
+- Cleared the full 6-suite continual-learning promotion gate across `9,352` streams with `0` confirmed false positives (`conf_fp = 0`), `+0.0056` paired-bootstrap holdout AUC gain (`0.8903 → 0.8959`, `LCB = +0.0021 > 0`), `-1` combined EOF FP, and `-4` combined sift FP (`ship_queue` EOF `89/0` / sift `91/0`; `local_sessions` EOF `56/28` / sift `61/24`; `command_breadth` EOF `586/45` / sift `487/53`; `confirmed_error` `3/0`).
+
+### Added
+- **Public release changelog & automated sync gate:** Added [CHANGELOG.md](CHANGELOG.md) and `scripts/check-docs-sync.sh` enforcing strict parity between the shipped runtime version (`cerno 2.2.0`), INT8 model SHA-256, calibrated `.cutoffs` sidecar, [README.md](README.md), and [CHANGELOG.md](CHANGELOG.md) across CI and public release publication.
+
+## [2026-12-03] — N-Packed 6×16 AVX2 Kernel & Model `s18_soup_12` (`sha256: 7b3bc2c952a0`)
+
+### Changed
+- **AVX2/FMA GEMV optimization:** Added N-packed 6×16 W8A32 weight layouts and vectorized GEMV kernels (`native/c/cerno_avx2_pack.inc.c`) for faster C11 inference with bit-identical accuracy.
+
+### Model Update
+- **Promoted `s18_soup_12` (`sha256: 7b3bc2c952a0`):** Continually-adapted 2-way model soup (`eof_threshold=0.6700`, `sift_threshold=0.6300`, `susp_thresh=0.7800`, `susp_margin=1.2700`), improving holdout AUC (`0.8691 → 0.8750`, `+0.0059`, `LCB = +0.0008 > 0`) while cutting combined sift FPs (`-4`) and mid-stream FPs (`-1`) with `0` `conf_fp` across `9,487` streams.
+
+## [2026-12-01] — Tail Wakeup Exit-Code Fix & Model `s17_bpe_soup12` (`sha256: d17a78c93710`)
+
+### Fixed
+- **Clean tail suspicion exit code:** Prevented `cerno tail --monitor --wake-on-alert` suspicion wakeups from leaking internal exit code `125` instead of `1`.
+
+### Model Update
+- **Promoted `s17_bpe_soup12` (`sha256: d17a78c93710`, `2026-11-29`):** Continually-adapted model soup (`eof_threshold=0.6600`, `sift_threshold=0.6200`, `susp_thresh=0.7800`, `susp_margin=1.2700`), reducing raw anchor pass-score false-positive drift at `0.50` by `50.5%` (`190 → 94`) and combined sift FPs by `-16` (`97 → 81`) across `9,139` streams.
+
+## [2026-11-28] — Non-Destructive Stall Wakeups & Statistical Anti-Drift Gating
+
+### Added
+- **Non-destructive stall wakeups:** Added `stall:warning` (`cerno.stall_warning`, `rc=1`, `process_alive=true`, `resume_offset`) to `cerno watch --monitor --wake-on-alert` and `cerno tail --monitor --wake-on-alert` (`180s` default stall timeout, `3×` silent-CPU spinloop ceiling, `--stall-timeout 0` to disable), while preserving destructive termination (`cerno.stall`, `rc=124`) for strict 0-CPU local untimed deadlocks.
+- **Anti-drift promotion gating:** Added rolling fresh-holdout evaluation and paired-bootstrap statistical testing to continual-learning model promotion gates.
+
+## [2026-11-27] — Per-User Agent Shell Delegation, Decoupled Sift Cutoffs, & Models `s9`–`s12`
+
+### Added
+- **Per-user agent shell delegation:** Added `native/c/cerno_user_delegate.inc.c` enabling transparent agent-only `/usr/bin/bash` delegation to user-space `~/.local/bin/cerno` with fail-closed named option allowlists (`-o`/`-O`) and trust verification.
+- **Decoupled `sift_threshold`:** Split one-shot `cerno sift` operating threshold (`sift_threshold`) from EOF `cerno watch` threshold (`eof_threshold`) in `models/cernibundus_ssm.int8.cerno.cutoffs` with strict fail-closed C/Python sidecar parsing.
+
+### Fixed
+- Accepted C-emitted `warning` alert level in `ingest-worker/` edge validation schema.
+- Scoped `-c` command unwrapping strictly to shell binaries and removed `mktemp` path flakes in `scripts/check.sh`.
+
+### Model Updates
+- Promoted continually-adapted models `s9_svd_soup24_from_d50`, `s10_svd_v3_p50` (`4020c6dbcb43`), `s11_svd_v2_p50` (`3fc35cb7e203`), and `s12_svd_v2_p50` (`5cf4322b1434`).
+
+## [2026-11-26] — Non-Destructive Suspicion Wakeups & Idle CPU Hardening
+
+### Added
+- **Non-destructive mid-stream suspicion wakeup:** Under `--monitor --wake-on-alert`, `mid_stream_fail:suspicion` wakes exit-based harnesses immediately (`rc=1`, `process_alive=true`, `child_pid`, `resume_offset`) while draining child output continuously to `--log` without killing the running process.
+
+### Fixed
+- Eliminated idle `/proc` polling storms (`16–18%` idle CPU in default `cerno watch`, `69%` non-newline prompt spin, and unnecessary tail-mode stdin/server polling).
+- Fixed exact `resume_offset` tracking on log truncation/FIFO, inherited zombie `--pid` reaping in `cerno tail`, and agent-shell double-supervision prevention.
+
+## [2026-11-23] — Atomic Live Status, File-Lock Stall Guard, & Model `s5_v2`
+
+### Added
+- **Atomic live status & lock-wait awareness:** Added atomic live status snapshots (`cerno_live_status.inc.c`), `/proc/locks` FLOCK/POSIX wait detection to prevent false compile stalls, and dynamic `.cutoffs` sidecar loading (`models/cernibundus_ssm.int8.cerno.cutoffs`).
+
+### Fixed
+- Fixed dev-server `--keep-alive` `server_ready` hang, socket inode cap, and child environment leaks.
+
+### Model Update
+- **Promoted `s5_v2` (`sha256: a8682f5b`, `2026-11-22`):** First continually-adapted model over `S4`, cutting mid-stream false positives by `78%` (`36 → 8`) while increasing held-out AUC across all 5 evaluation suites.
+
+## [2026-11-22] — Initial Public Release (`cerno 2.2.0`, `S4` `s4_preeos_v4`)
+
+### Added
+- Initial public release of **Cernibundus (`cerno 2.2.0`)**: zero-dependency C11 + AVX2/FMA $O(1)$ streaming neural sifter (`1.91M`-param `CernibundusSSM` with 4-head Command Attention and 8 specialist `cerno` heads, W8A32 INT8 `2.3 MB`), pure Rust AVX2 reference engine, `cerno watch` / `tail` / `sift` / `acp-harness`, `SIGKILL`-safe `PgidReaper`, JSON-RPC 2.0 MCP server (`code/cerno_mcp.py`), `cerno-monitor-guard` / `cerno-post-hook`, on-device RSI flight recorder, opt-in 3-layer scrubbed community telemetry, and Cloudflare Worker + R2 quarantine `ingest-worker/`.

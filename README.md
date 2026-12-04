@@ -2,9 +2,21 @@
 
 **O(1)-memory, CPU-native semantic stream sifter and process/log monitor.**
 
+<p>
+  <a href="#quick-start">Quick Start</a> ·
+  <a href="CHANGELOG.md">Changelog</a> ·
+  <a href="#model-architecture--capabilities">Architecture</a> ·
+  <a href="#complete-model--iteration-lineage">Model Lineage</a> ·
+  <a href="#on-device-rsi-capture--opt-in-community-telemetry">Telemetry &amp; Privacy</a> ·
+  <a href="SECURITY.md">Security</a>
+</p>
+
 **Cernibundus** (Latin: *"actively sifting and discerning"*) is a compact (**1.91M-parameter**, **2.3 MB INT8**) decode-free streaming neural trunk paired with ultra-lightweight specialist readout heads called **cernos**. Instead of polling logs with regexes or burning frontier LLM tokens on noisy terminal output, `cerno` attaches directly to raw `stdout`/`stderr` byte streams and emits strictly discrete semantic states and structured JSON alerts in microseconds—on a single CPU core, with zero GPU and zero Python/PyTorch runtime dependencies.
 
-- **Single-core C11 + AVX2/FMA inference**: `58.9 µs` (`0.059 ms`) per 1-byte trunk step (base 5-head INT8); `~0.5 µs` marginal latency per additional specialist `cerno` head.
+- **Current Release (`cerno 2.2.0` — see [CHANGELOG.md](CHANGELOG.md)):**
+  - **Shipped Model (`s19_soup_123`):** `models/cernibundus_ssm.int8.cerno` (`sha256: e50fb08660d5`, `2.3 MB` W8A32 INT8 continual-learning soup over the `S4` Command-Attention trunk).
+  - **Calibrated Cutoffs (`models/cernibundus_ssm.int8.cerno.cutoffs`):** `eof_threshold=0.6800`, `sift_threshold=0.6300`, `susp_thresh=0.7800`, `susp_margin=1.2700`, `conf_thresh=0.9900`, `conf_margin=4.6000`.
+- **Single-core C11 + AVX2/FMA inference**: N-packed 6×16 W8A32 GEMV (`cerno_avx2_pack.inc.c`), `58.9 µs` (`0.059 ms`) base 5-head 1-byte trunk step; `~0.5 µs` marginal latency per additional specialist `cerno` head.
 - **Strict $O(1)$ per-stream state**: `38.27 KB` base recurrent state per stream (`+ 491 KB` command memory when Command Attention is enabled)—fitting thousands of concurrent streams inside CPU L3 cache.
 - **Lossless W8A32 quantization**: `0.00 pp` accuracy/F1 drop between FP32 and W8A32 INT8 (`max FP32 parity diff = 1e-5` vs. PyTorch).
 - **Production CLI & Agent Guardrails**: `cerno watch`, `cerno tail`, `cerno sift`, `cerno acp-harness`, `cerno mcp`, `cerno-monitor-guard`, `cerno-post-hook`, `SIGKILL`-safe out-of-band PGID guardian reaper, and an on-device Recursive Self-Improvement (RSI) flight recorder with strictly opt-in, privacy-preserving community telemetry.
@@ -91,7 +103,7 @@ Each `cerno` head is a compact `~9.5K`-parameter MLP (`RMSNorm(192) → Linear(1
 
 ### 4. Production Runtime Features (`cerno 2.2.0`)
 
-- **`cerno watch`**: Live process supervisor with `--monitor`, `--log/--tee`, `--fail-fast`, `--wake-on-alert` (wakes non-destructively on `mid_stream_fail:suspicion` and `stall:warning`—rc=1, `process_alive=true`, `child_pid`, `resume_offset`, pipe-draining to `--log`, default `180s` stall timeout and `3×` silent-CPU spinloop ceiling, `--stall-timeout 0` to disable—while terminating confirmed failures, strict 0-CPU local untimed deadlocks, or exiting `rc=0` on `server_ready`), `--keep-alive` (detaches cleanly once a server binds), `--stall-timeout`, and `--max-wait`. Fuses neural pre-EOS alerts (`suspicion >= 0.80 / margin >= 1.40`, `confirmed >= 0.99 / margin >= 4.60`) with Linux `/proc` ground truth:
+- **`cerno watch`**: Live process supervisor with `--monitor`, `--log/--tee`, `--fail-fast`, `--wake-on-alert` (wakes non-destructively on `mid_stream_fail:suspicion` and `stall:warning`—rc=1, `process_alive=true`, `child_pid`, `resume_offset`, pipe-draining to `--log`, default `180s` stall timeout and `3×` silent-CPU spinloop ceiling, `--stall-timeout 0` to disable—while terminating confirmed failures, strict 0-CPU local untimed deadlocks, or exiting `rc=0` on `server_ready`), `--keep-alive` (detaches cleanly once a server binds), `--stall-timeout`, and `--max-wait`. Fuses neural pre-EOS alerts loaded from `models/cernibundus_ssm.int8.cerno.cutoffs` (`susp_thresh=0.7800 / susp_margin=1.2700`, `conf_thresh=0.9900 / conf_margin=4.6000`) with Linux `/proc` ground truth:
   - `/proc/<pid>/syscall` + `wchan` for real stdin-wait prompt confirmation,
   - `/proc/net/tcp` + `/proc/net/tcp6` (`TCP_LISTEN`) for deterministic `server_ready`,
   - `/proc/<pid>/stat` + `task/*/stat` conserved CPU ticks for silent deadlock/stall detection,
@@ -100,6 +112,7 @@ Each `cerno` head is a compact `~9.5K`-parameter MLP (`RMSNorm(192) → Linear(1
 - **`cerno sift`**: Sub-millisecond one-shot classification over arbitrary text or logs.
 - **`cerno acp-harness`**: Transparent stdio supervisor for agent harness binaries, catching WebSocket `1006` drops, panics, and post-turn stalls.
 - **`SIGKILL`-Safe PGID Guardian Reaper (`PgidReaper`)**: Prevents orphaned child/grandchild process trees when an outer harness sends uncatchable `SIGKILL` to `cerno`, using `ready_pipe` PGID sync, `PR_SET_PDEATHSIG`, `waitid(WEXITED | WNOWAIT)` PID pinning, and a detached guardian that escalates `SIGTERM → 500 ms → SIGKILL` on abrupt parent death (while disarming cleanly on normal exit or `--keep-alive`).
+- **Per-User Agent Shell Delegation (`cerno_user_delegate.inc.c`)**: Optional transparent agent-only `/usr/bin/bash` wrapping delegates cleanly to `~/.local/bin/cerno` with fail-closed option allowlists and trust verification.
 - **MCP Server & Agent Hooks**: Standards-compliant JSON-RPC 2.0 stdio MCP server (`code/cerno_mcp.py`, 11 tools with persistent `stream_id` sessions), `cerno-monitor-guard` (`PreToolUse` hook blocking `sleep`/`tail -f` polling loops), and `cerno-post-hook` (`PostToolUse` context injector running in `< 3 ms`).
 
 ---
@@ -145,14 +158,27 @@ Replaying `c12_wsp_v3` continuously over **120 complete multi-megabyte Neovim CI
 3. **Elicited Failure Factory for Unseen Tools (Nodes 33–37)**: Blind testing across 8 unseen tool families showed frozen-trunk adaptation plateaued at `76–78%` recall. Building a real-execution Failure Factory (**`60,702`** real tool runs with single controlled injected defects across `14+` tool families and `392` defect kinds) and unfreezing the trunk lifted unseen-tool AUC to **`0.973`**.
 4. **Unified `<EOS>` Model & Trailing-Newline Shortcut Fix (Nodes 38–40)**: Discovered that recorded agent transcripts never ended with `\n` (`0 / 20,000`) while factory runs always did—causing a subtle source shortcut. Normalizing trailing-newline rates (`85%` `\n` / `15%` none) and adding Factory Round 3 lifted unseen-tool AUC to **`0.982`**.
 5. **Architecture Ablation — Command Attention Wins (Node 41)**: Tested three trunk extensions on the exact same training recipe: Gated DeltaNet (`L1`) and next-byte auxiliary loss (`M1`) gave zero gain, whereas **4-head Command Attention** (`147,748` params) added **`+1 to +2 pp`** across unseen tools (`0.985` AUC), known tools (`0.988` AUC), and real developer sessions (false warnings `2.0% → 1.2%`).
-6. **`S4` 4-Seed Model Soup (`s4_preeos_v4`, Node 42)**: Weight-averaging 4 independently trained seeds eliminated single-seed variance on long GitHub Actions logs (`12` false wakes vs. up to `514` on individual seeds) and produced the shipped W8A32 INT8 weights (`models/cernibundus_ssm.int8.cerno`):
+6. **`S4` 4-Seed Model Soup (`s4_preeos_v4`, Node 42)**: Weight-averaging 4 independently trained seeds eliminated single-seed variance on long GitHub Actions logs (`12` false wakes vs. up to `514` on individual seeds) and established the pinned `S4` anchor baseline for continual learning:
 
-| Held-Out Evaluation Suite (Text-Only C Runtime, INT8 `S4`) | Failure Recall | False Alert Rate |
+| Held-Out Evaluation Suite (Text-Only C Runtime, INT8 `S4` Anchor Baseline) | Failure Recall | False Alert Rate |
 |---|---|---|
 | Held-out complete local CI logs (`91` fail / `129` pass) | **`100.0%`** (`91/91`) | **`0.0%`** (`0/129`) |
 | Held-out real developer/agent CLI sessions (`70` fail / `5,044` pass) | **`84.3%`** (`59/70`) | **`1.8%`** |
 | Unseen tool families (blind held-out tools) | **`91.8%`** | **`4.3%`** |
 | Known tool families (held-out runs) | **`96.8%`** | **`2.9%`** |
+
+### Phase 5 — Autonomous Continual Learning (`S5` → `S19`)
+
+Subsequent releases (`s5_v2` → `s9` → `s10` → `s11` → `s12` → `s17_bpe_soup12` → `s18_soup_12` → **`s19_soup_123`**) continually adapt the `S4` Command-Attention trunk on leak-checked live captures using balanced-PCGrad continual updates, weight-space model soups, decoupled `.cutoffs` sidecar calibration (`eof_threshold` + `sift_threshold` + `susp`/`conf` margins), and a pinned 6-suite promotion gate with paired-bootstrap statistical testing and cumulative anti-drift limits against `S4` (see [CHANGELOG.md](CHANGELOG.md) for every promoted model digest and delta):
+
+| Held-Out Evaluation Suite (Shipped INT8 `s19_soup_123`, `sha256: e50fb08660d5`) | EOF (`TP/FP`) | Sift (`TP/FP`) | Confirmed FP (`conf_fp`) |
+|---|---|---|---|
+| Held-out complete CI logs (`ship_queue_v2`, `91` fail / `129` pass) | **`89 / 0`** | **`91 / 0`** | **`0`** |
+| Held-out real developer/agent CLI sessions (`local_sessions_v1`, `70` fail / `5,044` pass) | **`56 / 28`** | **`61 / 24`** | **`0`** |
+| Unseen tool families (`command_breadth_v1`, `723` fail / `2,834` pass) | **`586 / 45`** | **`487 / 53`** | **`0`** |
+| Frozen continual-learning holdout (`405` live streams, AUC **`0.8959`**, `+0.0056` vs. `s18_soup_12`) | **`66 / 1`** | **`71 / 2`** | **`0`** |
+| Rolling fresh holdout (`49` recent streams, AUC **`0.7838`**) | **`7 / 0`** | **`6 / 0`** | **`0`** |
+| Confirmed-error regression cohort (`3` fail / `4` pass) | **`3 / 0`** | — | **`0`** |
 
 > **Evaluation transparency:** Model-only benchmarks above score ordered raw bytes + command text only—no OS exit tokens, no `/proc` kernel rules, and no semantic overrides. Live `cerno watch` combines these neural alerts with deterministic Linux `/proc` and exit-code checks.
 
@@ -212,9 +238,11 @@ Before any opt-in capture leaves a machine (and again at the edge and on pull), 
 
 ## Repository Layout
 
-- `native/c/cernibundus_o1_s4.c` (+ modular `native/c/*.inc.c`) — Production zero-dependency C11 + AVX2/FMA $O(1)$ inference engine, Command Attention (`command_attention.inc.c`), RSI flight recorder (`capture_telemetry.inc.c`), `watch`/`tail`/`sift`/`acp-harness`, `PgidReaper`, and native agent hooks.
+- `native/c/cernibundus_o1_s4.c` (+ modular `native/c/*.inc.c`) — Production zero-dependency C11 + AVX2/FMA $O(1)$ inference engine, N-packed 6×16 GEMV (`cerno_avx2_pack.inc.c`), Command Attention (`command_attention.inc.c`), per-user shell delegation (`cerno_user_delegate.inc.c`), RSI flight recorder (`capture_telemetry.inc.c`), `watch`/`tail`/`sift`/`acp-harness`, `PgidReaper`, and native agent hooks.
 - `native/rust/` — Pure Rust + AVX2/FMA $O(1)$ reference engine.
-- `models/cernibundus_ssm.int8.cerno` — Pretrained `S4` (`s4_preeos_v4`) W8A32 INT8 weights (`2.3 MB`).
+- `models/cernibundus_ssm.int8.cerno` & `models/cernibundus_ssm.int8.cerno.cutoffs` — Shipped `s19_soup_123` (`sha256: e50fb08660d5`) W8A32 INT8 weights (`2.3 MB`) and calibrated operating cutoffs sidecar.
+- `CHANGELOG.md` — Public release and verified model promotion history.
+- `scripts/check-docs-sync.sh` — Automated parity check enforcing sync across runtime version, shipped model digest, `.cutoffs`, `README.md`, and `CHANGELOG.md`.
 - `code/models.py`, `code/stream_tokenizer.py`, `code/stream_watcher.py`, `code/export_cerno_binary.py` — PyTorch trunks (`TCN`, `SSM`, `Encoder`), `CernoBank`, rolling byte tokenizer, and `.cerno` binary exporter.
 - `code/cerno_mcp.py`, `code/cerno_tools.py`, `code/cerno_monitor_guard.py`, `code/cerno_post_hook.py` — MCP server, Python tool wrappers, and agent hooks.
 - `code/cerno_telemetry*.py` — Capture validator, pruner, 22-rule secret/PII scrubber, binary-isolating uploader, and fail-closed desktop puller.
