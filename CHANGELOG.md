@@ -2,7 +2,13 @@
 
 All notable public releases, runtime changes, and verified model promotions for **Cernibundus (`cerno`)** are documented in this file.
 
-## [2026-12-09] — Model `s20_soup_123` (`sha256: 129155001518`)
+## [2026-12-09] — Roll Back `s20_soup_123` to `s19_soup_123` (`sha256: e50fb08660d5`) & Harden Promotion Gate
+
+### Fixed
+- **Model rollback (`s20_soup_123` → `s19_soup_123`, `sha256: e50fb08660d5`):** Reverted shipped INT8 weights (`models/cernibundus_ssm.int8.cerno` `sha256: e50fb08660d5`) and calibrated sidecar (`models/cernibundus_ssm.int8.cerno.cutoffs`: `eof_threshold=0.6800`, `sift_threshold=0.6300`, `susp_thresh=0.7800`, `susp_margin=1.2700`, `conf_thresh=0.9900`, `conf_margin=4.6000`) after post-promotion audit flagged `s20_soup_123` (`129155001518`) regressions on `cerno sift` (`-33 TP, +3 FP` combined; `command_breadth` `-35 TP, +2 FP`), `local_sessions` mid-run (`+1 FP`), and raw pass-score drift (`LS+CB FP@0.50 97 → 106`).
+- **Hardened continual-learning promotion gate:** Enforced zero net canonical FP increase per head (`EOF`, `MID`, `SIFT`), added recall non-collapse guards when FPs do not decrease, tightened per-suite FP slack (bounded swap only when combined canonical FP does not rise) and `sift` per-step and equal-FP anchor recall tolerances, required zero-net-FP compliance during cutoff calibration (including baseline-cutoff hold checks), and added baseline-relative + tightened anchor raw pass-score drift caps (`FP@0.50` and `pass_p95`).
+
+## [2026-12-09] — Model `s20_soup_123` (`sha256: 129155001518`, rolled back)
 
 ### Model Update
 - **Promoted `s20_soup_123` (`models/cernibundus_ssm.int8.cerno` `sha256: 129155001518`):** 3-way FP32 continual-learning model soup quantized to W8A32 INT8 (`2.3 MB`) with calibrated sidecar `models/cernibundus_ssm.int8.cerno.cutoffs` (`eof_threshold=0.6900`, `sift_threshold=0.6500`, `susp_thresh=0.7800`, `susp_margin=1.2700`, `conf_thresh=0.9900`, `conf_margin=4.6000`).
