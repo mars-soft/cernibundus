@@ -263,6 +263,7 @@ static void pgid_reaper_start(PgidReaper *r, pid_t target_pgid) {
         kill(target_pgid, SIGKILL);
         _exit(0);
     }
+    setpgid(rpid, rpid);
     close(pfd[0]);
     r->reaper_pid = rpid;
     r->ctrl_write_fd = pfd[1];

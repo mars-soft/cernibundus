@@ -392,6 +392,8 @@ static int run_cerno_exec(const char *model_path, const char *invoked_prog, int 
     int open_fds = 2;
     ctx->last_chunk_ns = now_ns();
     ctx->last_active_ns = ctx->last_chunk_ns;
+    ctx->last_file_io_ns = ctx->last_chunk_ns;
+    ctx->last_chunk_epoch_ns = now_epoch_ns();
     ctx->last_local_deadlock_reset_ns = ctx->last_chunk_ns;
     ctx->last_stall_poll_ns = ctx->last_chunk_ns;
     ctx->last_srv_sock_poll_ns = ctx->last_chunk_ns;

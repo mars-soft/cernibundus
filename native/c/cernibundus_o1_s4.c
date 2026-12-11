@@ -66,6 +66,7 @@ extern char **environ;
 #include "cerno_sift_policy.inc.c"
 #include "cerno_proc_inspect.inc.c"
 #include "cerno_proc_wait.inc.c"
+#include "cerno_proc_io.inc.c"
 #include "cerno_agent_detect.inc.c"
 #include "cerno_cmd_bypass.inc.c"
 #include "cerno_user_delegate.inc.c"

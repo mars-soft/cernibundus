@@ -162,6 +162,13 @@ static void cerno_exec_feed_chunk(CernoExecCtx *ctx, const uint8_t *rbuf, ssize_
     cerno_capture_feed_chunk(&ctx->cap, rbuf, (size_t)nr, is_err, dt_us);
     ctx->last_chunk_ns = chunk_now;
     ctx->last_active_ns = chunk_now;
+    ctx->last_file_io_ns = chunk_now;
+    ctx->last_file_io_probe_ns = 0.0;
+    ctx->last_chunk_epoch_ns = now_epoch_ns();
+    ctx->prev_file_io_valid = 0;
+    ctx->live_file_io_active = 0;
+    ctx->live_file_writer[0] = '\0';
+    ctx->live_file_path[0] = '\0';
     ctx->last_local_deadlock_reset_ns = chunk_now;
     ctx->last_prompt_poll_ns = chunk_now;
     ctx->last_idle_heavy_probe_ns = 0.0;

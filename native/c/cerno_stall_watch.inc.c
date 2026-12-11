@@ -42,6 +42,76 @@ static int cerno_stall_sample_cpu_activity(
     return (delta_ticks >= min_active_ticks || has_run_or_disk) ? 1 : 0;
 }
 
+static int cerno_stall_sample_file_io(
+    CernoExecCtx *ctx,
+    double now_ts,
+    double silence_ms,
+    const pid_t *tree_pids,
+    int n_tree
+) {
+    double probe_ms = cerno_idle_heavy_probe_interval_ms(ctx->stall_timeout_ms);
+    if (silence_ms < probe_ms) return 0;
+    if (ctx->last_file_io_probe_ns > 0.0 && ((now_ts - ctx->last_file_io_probe_ns) / 1e6) < probe_ms) {
+        return 0;
+    }
+    ctx->last_file_io_probe_ns = now_ts;
+
+    CernoFileIoSample s;
+    cerno_probe_tree_file_writes(tree_pids, n_tree, &s);
+
+    int advanced = 0;
+    if (!ctx->prev_file_io_valid) {
+        if (s.has_reg_file && s.max_mtime_ns > ctx->last_chunk_epoch_ns) {
+            advanced = 1;
+        }
+        ctx->prev_file_mtime_ns = s.max_mtime_ns;
+        ctx->prev_file_bytes = s.total_bytes;
+        ctx->prev_io_write_bytes = s.io_write_bytes;
+        ctx->prev_file_io_valid = 1;
+    } else {
+        if (s.has_reg_file && s.max_mtime_ns > ctx->prev_file_mtime_ns) {
+            advanced = 1;
+            ctx->prev_file_mtime_ns = s.max_mtime_ns;
+            ctx->prev_file_bytes = s.total_bytes;
+        } else if (s.has_reg_file && s.max_mtime_ns == ctx->prev_file_mtime_ns &&
+                   s.total_bytes > ctx->prev_file_bytes) {
+            advanced = 1;
+            ctx->prev_file_bytes = s.total_bytes;
+        }
+        if (s.io_write_bytes > ctx->prev_io_write_bytes) {
+            advanced = 1;
+        }
+        ctx->prev_io_write_bytes = s.io_write_bytes;
+    }
+
+    int prev_active = ctx->live_file_io_active;
+    if (advanced) {
+        ctx->last_file_io_ns = now_ts;
+        ctx->live_file_io_active = 1;
+        int meta_changed = 0;
+        if (s.writer_comm[0] && strcmp(ctx->live_file_writer, s.writer_comm) != 0) {
+            snprintf(ctx->live_file_writer, sizeof(ctx->live_file_writer), "%s", s.writer_comm);
+            meta_changed = 1;
+        }
+        if (s.writer_path[0] && strcmp(ctx->live_file_path, s.writer_path) != 0) {
+            snprintf(ctx->live_file_path, sizeof(ctx->live_file_path), "%s", s.writer_path);
+            meta_changed = 1;
+        }
+        if (!prev_active || meta_changed) ctx->live_dirty = 1;
+    } else if (prev_active) {
+        double active_win_ms = (ctx->stall_timeout_ms > 0.0 && ctx->stall_timeout_ms < 30000.0)
+            ? ctx->stall_timeout_ms
+            : 30000.0;
+        if (((now_ts - ctx->last_file_io_ns) / 1e6) >= active_win_ms) {
+            ctx->live_file_io_active = 0;
+            ctx->live_file_writer[0] = '\0';
+            ctx->live_file_path[0] = '\0';
+            ctx->live_dirty = 1;
+        }
+    }
+    return advanced;
+}
+
 static void cerno_stall_emit_monitor(
     CernoExecCtx *ctx,
     double t_chk0,
@@ -61,9 +131,10 @@ static void cerno_stall_emit_monitor(
     size_t seen_bytes = ctx->total_stdout + ctx->total_stderr;
     double cur_sec = (now_ns() - ctx->t_start_ns) / 1e9;
     cerno_capture_record_alert(&ctx->cap, "stall", lvl, seen_bytes, cur_sec * 1e3, 1.0f, 0.0f);
-    printf("{\"event\":\"stall\",\"level\":\"%s\",\"signal\":\"cerno.stall\",\"idle_sec\":%.1f,\"wchan\":\"%s\",\"has_remote_socket\":%s,\"has_timed_wait\":%s,\"cpu_active\":%s,\"bytes_processed\":%zu,\"elapsed_sec\":%.3f,\"tail\":\"%s\"}\n",
+    printf("{\"event\":\"stall\",\"level\":\"%s\",\"signal\":\"cerno.stall\",\"idle_sec\":%.1f,\"wchan\":\"%s\",\"has_remote_socket\":%s,\"has_timed_wait\":%s,\"cpu_active\":%s,\"file_io_active\":%s,\"bytes_processed\":%zu,\"elapsed_sec\":%.3f,\"tail\":\"%s\"}\n",
            lvl, idle_ms / 1e3, w_esc, has_remote ? "true" : "false",
            has_timed_wait ? "true" : "false", cpu_active ? "true" : "false",
+           ctx->live_file_io_active ? "true" : "false",
            seen_bytes, cur_sec, t_esc);
     fflush(stdout);
     ctx->stall_warning_emitted = 1;
@@ -138,17 +209,22 @@ static int cerno_exec_check_stall(
         return 0;
     }
     cerno_ensure_tree_pids(ctx->pid, tree_pids, n_tree, have_tree);
+    int file_io_advanced = cerno_stall_sample_file_io(ctx, t_chk0, silence_ms, tree_pids, *n_tree);
     int cpu_active = cerno_stall_sample_cpu_activity(ctx, t_chk0, tree_pids, *n_tree,
                                                      ctx->stall_wchan, sizeof(ctx->stall_wchan));
 
-    if (cpu_active) {
+    if (cpu_active || file_io_advanced) {
         ctx->last_active_ns = t_chk0;
-        ctx->live_cpu_active = 1;
+        if (file_io_advanced) ctx->last_local_deadlock_reset_ns = t_chk0;
+        ctx->live_cpu_active = cpu_active ? 1 : 0;
         ctx->live_has_timed_wait = 0;
         ctx->live_has_ext_lock = 0;
-        /* Non-destructive wake on prolonged 0-output CPU spinloop (3x stall_timeout_ms). */
-        if (ctx->monitor_mode && ctx->wake_on_alert && !ctx->fail_fast &&
-            silence_ms >= 3.0 * ctx->stall_timeout_ms) {
+        /* Non-destructive wake on prolonged 0-output CPU spinloop (3x stall_timeout_ms),
+         * unless child processes are actively writing regular files on disk (e.g. > pkg.log). */
+        double file_io_silence_ms = (t_chk0 - ctx->last_file_io_ns) / 1e6;
+        if (cpu_active && ctx->monitor_mode && ctx->wake_on_alert && !ctx->fail_fast &&
+            silence_ms >= 3.0 * ctx->stall_timeout_ms &&
+            file_io_silence_ms >= 3.0 * ctx->stall_timeout_ms) {
             double heavy_ms = cerno_idle_heavy_probe_interval_ms(ctx->stall_timeout_ms);
             if (ctx->last_idle_heavy_probe_ns == 0.0 ||
                 ((t_chk0 - ctx->last_idle_heavy_probe_ns) / 1e6) >= heavy_ms) {

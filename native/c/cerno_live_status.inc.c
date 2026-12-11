@@ -33,6 +33,8 @@ typedef struct {
     double cerno_infer_ns;
     double last_chunk_ns;
     double last_active_ns;
+    double last_file_io_ns;
+    double last_file_io_probe_ns;
     double last_local_deadlock_reset_ns;
     double last_stall_poll_ns;
     double last_idle_heavy_probe_ns;
@@ -43,7 +45,14 @@ typedef struct {
     double prompt_stdin_since_ns;
     uint64_t prev_cpu_ticks;
     uint64_t prompt_prev_cpu_ticks;
+    uint64_t last_chunk_epoch_ns;
+    uint64_t prev_file_mtime_ns;
+    uint64_t prev_file_bytes;
+    uint64_t prev_io_write_bytes;
+    int prev_file_io_valid;
     char stall_wchan[64];
+    char live_file_writer[32];
+    char live_file_path[64];
     int stall_explicit;
     int stall_warning_emitted;
     int startup_bind_error_seen;
@@ -79,7 +88,7 @@ typedef struct {
     uint16_t prompt_probe_tok;
     DecodedCernos prompt_probe_pd;
     DecodedCernos prompt_probe_line_pd;
-    int live_cpu_active, live_has_remote, live_has_listen, live_has_timed_wait, live_has_ext_lock, live_dirty;
+    int live_cpu_active, live_file_io_active, live_has_remote, live_has_listen, live_has_timed_wait, live_has_ext_lock, live_dirty;
     int child_cerno_active;
     const char *live_alert;
     float susp_thresh;
@@ -163,6 +172,16 @@ static int64_t now_epoch_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
     return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+}
+
+static uint64_t now_epoch_ns(void) {
+    struct timespec ts;
+#ifdef CLOCK_REALTIME_COARSE
+    clock_gettime(CLOCK_REALTIME_COARSE, &ts);
+#else
+    clock_gettime(CLOCK_REALTIME, &ts);
+#endif
+    return (ts.tv_sec > 0) ? ((uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec) : 0ULL;
 }
 
 static uint64_t read_self_start_ticks(void) {
@@ -320,6 +339,14 @@ static int cerno_stall_sample_cpu_activity(
     size_t wcap
 );
 
+static int cerno_stall_sample_file_io(
+    CernoExecCtx *ctx,
+    double now_ts,
+    double silence_ms,
+    const pid_t *tree_pids,
+    int n_tree
+);
+
 static void cerno_live_status_write(CernoLiveStatus *ls, CernoExecCtx *ctx, int force) {
     if (!ls || !ls->enabled || !ctx) return;
 
@@ -338,6 +365,13 @@ static void cerno_live_status_write(CernoLiveStatus *ls, CernoExecCtx *ctx, int 
         pid_t tree_pids[512];
         int n_tree = 0;
         collect_pid_tree_pids(ctx->pid, 0, tree_pids, &n_tree, 512);
+        double cur_sil_ms = (now - ctx->last_chunk_ns) / 1e6;
+        if (cur_sil_ms < 0.0) cur_sil_ms = 0.0;
+        int file_io_adv = (!force) ? cerno_stall_sample_file_io(ctx, now, cur_sil_ms, tree_pids, n_tree) : 0;
+        if (file_io_adv) {
+            ctx->last_active_ns = now;
+            ctx->last_local_deadlock_reset_ns = now;
+        }
         if (cerno_stall_sample_cpu_activity(ctx, now, tree_pids, n_tree, wbuf, sizeof(wbuf))) {
             ctx->last_active_ns = now;
             ctx->stall_warning_emitted = 0;
@@ -411,9 +445,15 @@ static void cerno_live_status_write(CernoLiveStatus *ls, CernoExecCtx *ctx, int 
         fail_margin = l2 - (l0 > l1 ? l0 : l1);
     }
 
-    char wchan_esc[128], tail_esc[600];
+    char wchan_esc[128], tail_esc[600], writer_esc[96], path_esc[160];
     const char *wstr = ctx->stall_wchan[0] ? ctx->stall_wchan : (ctx->live_cpu_active ? "running" : "");
     json_escape_into(wchan_esc, sizeof(wchan_esc), wstr, strlen(wstr));
+    int has_writer = (ctx->live_file_io_active && ctx->live_file_writer[0] != '\0');
+    int has_fpath = (ctx->live_file_io_active && ctx->live_file_path[0] != '\0');
+    if (has_writer) json_escape_into(writer_esc, sizeof(writer_esc), ctx->live_file_writer, sizeof(ctx->live_file_writer) - 1);
+    else writer_esc[0] = '\0';
+    if (has_fpath) json_escape_into(path_esc, sizeof(path_esc), ctx->live_file_path, sizeof(ctx->live_file_path) - 1);
+    else path_esc[0] = '\0';
     const char *t_start = (ctx->tail_len > 240) ? (ctx->tail_buf + ctx->tail_len - 240) : ctx->tail_buf;
     json_escape_into(tail_esc, sizeof(tail_esc), t_start, 240);
 
@@ -435,7 +475,8 @@ static void cerno_live_status_write(CernoLiveStatus *ls, CernoExecCtx *ctx, int 
         "\"cutoffs\":{\"susp_thresh\":%.4f,\"susp_margin\":%.3f,\"conf_thresh\":%.4f,\"conf_margin\":%.3f},"
         "\"prompt\":%s,\"hang_loop\":%s,\"server_ready\":%s,\"auth_required\":%s,"
         "\"resource_kill\":\"%s\",\"git_conflict\":\"%s\","
-        "\"wchan\":\"%s\",\"cpu_active\":%s,\"has_remote_socket\":%s,\"has_listen_socket\":%s,\"has_ext_file_lock\":%s,"
+        "\"wchan\":\"%s\",\"cpu_active\":%s,\"file_io_active\":%s,\"file_io_writer\":%s%s%s,\"file_io_path\":%s%s%s,"
+        "\"has_remote_socket\":%s,\"has_listen_socket\":%s,\"has_ext_file_lock\":%s,"
         "\"silence_sec\":%.2f,\"stall_timeout_sec\":%.1f,"
         "\"bytes_stdout\":%zu,\"bytes_stderr\":%zu,"
         "\"alert\":%s%s%s,\"tail\":\"%s\"}\n",
@@ -452,6 +493,9 @@ static void cerno_live_status_write(CernoLiveStatus *ls, CernoExecCtx *ctx, int 
         d.srv_ready ? "true" : "false", d.auth_req ? "true" : "false",
         RK_NAMES[d.rk_idx], GC_NAMES[d.gc_idx],
         wchan_esc, ctx->live_cpu_active ? "true" : "false",
+        ctx->live_file_io_active ? "true" : "false",
+        has_writer ? "\"" : "", has_writer ? writer_esc : "null", has_writer ? "\"" : "",
+        has_fpath ? "\"" : "", has_fpath ? path_esc : "null", has_fpath ? "\"" : "",
         ctx->live_has_remote ? "true" : "false", ctx->live_has_listen ? "true" : "false",
         ctx->live_has_ext_lock ? "true" : "false",
         silence_sec, ctx->stall_timeout_ms / 1e3,
