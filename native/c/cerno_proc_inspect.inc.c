@@ -216,117 +216,96 @@ static int list_pid_children_all_threads(pid_t p, pid_t *out, int max_out) {
     return n_out;
 }
 
-/* Operates on the caller's shared tree_pids snapshot (capped at 512 PIDs). */
-static int is_pid_list_blocked_on_stdin(const pid_t *tree_pids, int n_tree) {
-    int best = 0;
-    for (int i = 0; i < n_tree; ++i) {
-        pid_t p = tree_pids[i];
-        if (p <= 0) continue;
-        char sc_path[64];
-        snprintf(sc_path, sizeof(sc_path), "/proc/%d/syscall", (int)p);
-        int fd = open(sc_path, O_RDONLY);
-        if (fd >= 0) {
-            char buf[64];
-            ssize_t n = read(fd, buf, sizeof(buf) - 1);
-            close(fd);
-            if (n > 0) {
-                buf[n] = '\0';
-                if (strncmp(buf, "0 0x0 ", 6) == 0) {
-                    return 2;
-                }
-                if (strncmp(buf, "23 ", 3) == 0 ||
-                    strncmp(buf, "7 ", 2) == 0 ||
-                    strncmp(buf, "270 ", 4) == 0 ||
-                    strncmp(buf, "271 ", 4) == 0 ||
-                    strncmp(buf, "232 ", 4) == 0 ||
-                    strncmp(buf, "281 ", 4) == 0 ||
-                    strncmp(buf, "441 ", 4) == 0) {
-                    best = 1;
-                }
-            }
-        }
-        char wc_path[64];
-        snprintf(wc_path, sizeof(wc_path), "/proc/%d/wchan", (int)p);
-        int wfd = open(wc_path, O_RDONLY);
-        if (wfd >= 0) {
-            char wbuf[64];
-            ssize_t wn = read(wfd, wbuf, sizeof(wbuf) - 1);
-            close(wfd);
-            if (wn > 0) {
-                wbuf[wn] = '\0';
-                if (strstr(wbuf, "tty_read") != NULL) {
-                    return 2;
-                }
-                if (strstr(wbuf, "pipe_read") != NULL ||
-                    strstr(wbuf, "wait_woken") != NULL ||
-                    strstr(wbuf, "do_select") != NULL ||
-                    strstr(wbuf, "do_sys_poll") != NULL ||
-                    strstr(wbuf, "ep_poll") != NULL) {
-                    if (best < 1) best = 1;
-                }
-            }
-        }
+static int cerno_pid_fd0_matches_outer(pid_t p, dev_t outer_dev, ino_t outer_ino) {
+    char fd0_path[64];
+    snprintf(fd0_path, sizeof(fd0_path), "/proc/%d/fd/0", (int)p);
+    struct stat st0;
+    if (stat(fd0_path, &st0) != 0) return 0;
+    if (outer_ino != 0 && st0.st_dev == outer_dev && st0.st_ino == outer_ino) {
+        return 1;
     }
-    return best;
+    char lnk[128];
+    ssize_t ln = readlink(fd0_path, lnk, sizeof(lnk) - 1);
+    if (ln <= 0) return 0;
+    lnk[ln] = '\0';
+    return (strcmp(lnk, "/dev/tty") == 0) ? 1 : 0;
 }
 
 /*
- * Check whether any process in `tree_pids` is blocked on fd 0 AND that fd 0 refers to
- * the exact outer stdin pipe/TTY `(outer_dev, outer_ino)` passed by cerno (so internal
- * shell pipelines like `slow_producer | consumer` never false-positive).
- * Returns 2 for direct read(0) / tty_read, 1 for poll/select/epoll_wait, 0 otherwise.
+ * Check whether any process in `tree_pids` is blocked on interactive stdin:
+ * - Returns 2 immediately if any process is in kernel `tty_read` or `SYS_read(fd)`
+ *   where `fd` resolves to `/dev/tty` (covers non-setuid `/dev/tty` prompts such as
+ *   ssh/getpass on fd >= 3 even when fd 0 is `/dev/null` or an internal pipe).
+ * - Otherwise requires fd 0 to refer to the exact outer stdin `(outer_dev, outer_ino)` passed by cerno
+ *   (or `/dev/tty`), so internal shell pipelines (`cargo test 2>&1 | grep -E ...`) and private
+ *   test PTYs (`pty.openpty()`) never false-positive.
+ * - Returns 2 for direct `SYS_read(0)` on outer stdin, 1 for `select`/`poll`/`epoll_wait` on a
+ *   leaf process (no live children) holding outer stdin (or `pipe_read` only when
+ *   `/proc/<pid>/syscall` is unavailable), 0 otherwise.
  */
 static int is_pid_list_blocked_on_outer_stdin(const pid_t *tree_pids, int n_tree, dev_t outer_dev, ino_t outer_ino) {
     int best = 0;
     for (int i = 0; i < n_tree; ++i) {
         pid_t p = tree_pids[i];
         if (p <= 0) continue;
-        int fd0_matches = 0;
-        char fd0_path[64];
-        snprintf(fd0_path, sizeof(fd0_path), "/proc/%d/fd/0", (int)p);
-        struct stat st0;
-        if (stat(fd0_path, &st0) == 0) {
-            if (outer_ino != 0) {
-                fd0_matches = (st0.st_dev == outer_dev && st0.st_ino == outer_ino);
-            } else {
-                char lnk[128];
-                ssize_t ln = readlink(fd0_path, lnk, sizeof(lnk) - 1);
-                if (ln > 0) {
-                    lnk[ln] = '\0';
-                    fd0_matches = (strncmp(lnk, "/dev/pts/", 9) == 0 || strcmp(lnk, "/dev/tty") == 0);
-                }
+        char wbuf[64] = {0};
+        int have_wchan = 0;
+        char wc_path[64];
+        snprintf(wc_path, sizeof(wc_path), "/proc/%d/wchan", (int)p);
+        int wfd = open(wc_path, O_RDONLY);
+        if (wfd >= 0) {
+            ssize_t wn = read(wfd, wbuf, sizeof(wbuf) - 1);
+            close(wfd);
+            if (wn > 0) {
+                wbuf[wn] = '\0';
+                have_wchan = 1;
+                if (strstr(wbuf, "tty_read") != NULL) return 2;
             }
         }
-        if (!fd0_matches) continue;
         char sc_path[64];
         snprintf(sc_path, sizeof(sc_path), "/proc/%d/syscall", (int)p);
+        int have_syscall = 0;
         int fd = open(sc_path, O_RDONLY);
         if (fd >= 0) {
             char buf[64];
             ssize_t n = read(fd, buf, sizeof(buf) - 1);
             close(fd);
             if (n > 0) {
+                have_syscall = 1;
                 buf[n] = '\0';
-                if (strncmp(buf, "0 0x0 ", 6) == 0) return 2;
-                if (strncmp(buf, "23 ", 3) == 0 || strncmp(buf, "7 ", 2) == 0 ||
-                    strncmp(buf, "270 ", 4) == 0 || strncmp(buf, "271 ", 4) == 0 ||
-                    strncmp(buf, "232 ", 4) == 0 || strncmp(buf, "281 ", 4) == 0 ||
-                    strncmp(buf, "441 ", 4) == 0) {
-                    best = 1;
+                if (strncmp(buf, "0 0x", 4) == 0) {
+                    char *end = NULL;
+                    unsigned long rfd = strtoul(buf + 2, &end, 16);
+                    if (end > buf + 2 && (*end == ' ' || *end == '\0')) {
+                        if (rfd == 0) {
+                            if (cerno_pid_fd0_matches_outer(p, outer_dev, outer_ino)) return 2;
+                        } else if (rfd <= 1024) {
+                            char rfd_path[64];
+                            snprintf(rfd_path, sizeof(rfd_path), "/proc/%d/fd/%lu", (int)p, rfd);
+                            char rlnk[128];
+                            ssize_t rln = readlink(rfd_path, rlnk, sizeof(rlnk) - 1);
+                            if (rln > 0) {
+                                rlnk[rln] = '\0';
+                                if (strcmp(rlnk, "/dev/tty") == 0) return 2;
+                            }
+                        }
+                    }
+                } else if (best < 1 &&
+                           (strncmp(buf, "23 ", 3) == 0 || strncmp(buf, "7 ", 2) == 0 ||
+                            strncmp(buf, "270 ", 4) == 0 || strncmp(buf, "271 ", 4) == 0 ||
+                            strncmp(buf, "232 ", 4) == 0 || strncmp(buf, "281 ", 4) == 0 ||
+                            strncmp(buf, "441 ", 4) == 0)) {
+                    pid_t ch[1];
+                    if (cerno_pid_fd0_matches_outer(p, outer_dev, outer_ino) &&
+                        list_pid_children_all_threads(p, ch, 1) == 0) {
+                        best = 1;
+                    }
                 }
             }
         }
-        char wc_path[64];
-        snprintf(wc_path, sizeof(wc_path), "/proc/%d/wchan", (int)p);
-        int wfd = open(wc_path, O_RDONLY);
-        if (wfd >= 0) {
-            char wbuf[64];
-            ssize_t wn = read(wfd, wbuf, sizeof(wbuf) - 1);
-            close(wfd);
-            if (wn > 0) {
-                wbuf[wn] = '\0';
-                if (strstr(wbuf, "tty_read") != NULL) return 2;
-                if (strstr(wbuf, "pipe_read") != NULL && best < 1) best = 1;
+        if (!have_syscall && best < 1 && have_wchan && strstr(wbuf, "pipe_read") != NULL) {
+            if (cerno_pid_fd0_matches_outer(p, outer_dev, outer_ino)) {
+                best = 1;
             }
         }
     }

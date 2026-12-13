@@ -4,6 +4,44 @@ static int cerno_prompt_pd_can_confirm(const DecodedCernos *d) {
     return (d->prompt_b || d->best_state == 3) && d->margin >= 1.2f;
 }
 
+/*
+ * For ambiguous `select`/`poll`/`epoll_wait` (`kernel_stdin_blocked == 1`) on non-newline fragments,
+ * require zero CPU tick change and no `R`/`D` task across >= 100ms (with >= 180ms total silence)
+ * so an active pipeline producer running `epoll_wait` while workers compute never false-kills.
+ */
+static int cerno_prompt_select_tree_idle(
+    CernoExecCtx *ctx,
+    double t_chk0,
+    double silence_ms,
+    const pid_t *tree_pids,
+    int n_tree
+) {
+    uint64_t cur_ticks = 0;
+    int has_run_or_disk = 0;
+    char wbuf[64] = {0};
+    inspect_pid_list_activity(tree_pids, n_tree, ctx->prompt_prev_cpu_ticks, &cur_ticks, &has_run_or_disk, wbuf, sizeof(wbuf));
+    if (has_run_or_disk) {
+        ctx->prompt_prev_cpu_ticks = cur_ticks;
+        ctx->prompt_stdin_since_ns = 0.0;
+        return 0;
+    }
+    if (ctx->prompt_stdin_since_ns == 0.0 || cur_ticks != ctx->prompt_prev_cpu_ticks) {
+        ctx->prompt_prev_cpu_ticks = cur_ticks;
+        ctx->prompt_stdin_since_ns = t_chk0;
+        return 0;
+    }
+    if (silence_ms < 180.0 || ((t_chk0 - ctx->prompt_stdin_since_ns) / 1e6) < 100.0) {
+        return 0;
+    }
+    int has_listen = 0, has_remote = 0;
+    query_pid_list_sockets(tree_pids, n_tree, 1, &has_listen, &has_remote);
+    if (has_listen || has_remote || has_pid_list_external_file_lock_wait(tree_pids, n_tree) == 1) {
+        ctx->prompt_stdin_since_ns = 0.0;
+        return 0;
+    }
+    return 1;
+}
+
 static int cerno_exec_check_stdin_prompt(
     CernoExecCtx *ctx,
     double t_chk0,
@@ -57,7 +95,8 @@ static int cerno_exec_check_stdin_prompt(
         } else {
             double min_poll_ms = (silence_ms >= 5000.0) ? 2000.0
                 : ((silence_ms >= 1000.0) ? 1000.0
-                   : ((silence_ms >= 250.0) ? 250.0 : 100.0));
+                   : ((ctx->prompt_stdin_since_ns > 0.0) ? 100.0
+                      : ((silence_ms >= 250.0) ? 250.0 : 100.0)));
             if (((t_chk0 - ctx->last_prompt_poll_ns) / 1e6) < min_poll_ms) return 0;
         }
         ctx->last_prompt_poll_ns = t_chk0;
@@ -74,16 +113,13 @@ static int cerno_exec_check_stdin_prompt(
         return 0;
     }
     cerno_ensure_tree_pids(ctx->pid, tree_pids, n_tree, have_tree);
-    int kernel_stdin_blocked = 0;
-    if (ends_with_nl) {
-        dev_t outer_dev = ctx->use_held_stdin ? ctx->held_stdin_dev : ctx->outer_stdin_dev;
-        ino_t outer_ino = ctx->use_held_stdin ? ctx->held_stdin_ino : ctx->outer_stdin_ino;
-        kernel_stdin_blocked = is_pid_list_blocked_on_outer_stdin(tree_pids, *n_tree, outer_dev, outer_ino);
-    } else {
-        kernel_stdin_blocked = is_pid_list_blocked_on_stdin(tree_pids, *n_tree);
-    }
+    dev_t outer_dev = ctx->use_held_stdin ? ctx->held_stdin_dev
+        : (ctx->stdin_is_devnull ? (dev_t)0 : ctx->outer_stdin_dev);
+    ino_t outer_ino = ctx->use_held_stdin ? ctx->held_stdin_ino
+        : (ctx->stdin_is_devnull ? (ino_t)0 : ctx->outer_stdin_ino);
+    int kernel_stdin_blocked = is_pid_list_blocked_on_outer_stdin(tree_pids, *n_tree, outer_dev, outer_ino);
 
-    if (kernel_stdin_blocked < 2) {
+    if (kernel_stdin_blocked < (ends_with_nl ? 2 : 1)) {
         ctx->prompt_stdin_since_ns = 0.0;
     }
 
@@ -114,12 +150,16 @@ static int cerno_exec_check_stdin_prompt(
     DecodedCernos pd = ctx->prompt_probe_pd;
 
     int prompt_confirmed = 0;
+    int select_idle_checked = 0;
     if (kernel_stdin_blocked == 2 && (pd.prompt_b || pd.best_state == 3) && pd.margin >= 1.2f) {
         prompt_confirmed = 1;
-    } else if (kernel_stdin_blocked == 1 && silence_ms >= 180.0 &&
+    } else if (kernel_stdin_blocked == 1 &&
                pd.prompt_b && pd.best_state == 3 && pd.margin >= 1.5f &&
                cerno_pid_list_has_listen(tree_pids, *n_tree) != 1) {
-        prompt_confirmed = 1;
+        select_idle_checked = 1;
+        if (cerno_prompt_select_tree_idle(ctx, t_chk0, silence_ms, tree_pids, *n_tree)) {
+            prompt_confirmed = 1;
+        }
     }
 
     if (!prompt_confirmed && !ends_with_nl) {
@@ -157,13 +197,19 @@ static int cerno_exec_check_stdin_prompt(
             if (kernel_stdin_blocked == 2 && (lpd.prompt_b || lpd.best_state == 3) && lpd.margin >= 1.2f) {
                 pd = lpd;
                 prompt_confirmed = 1;
-            } else if (kernel_stdin_blocked == 1 && silence_ms >= 180.0 &&
+            } else if (kernel_stdin_blocked == 1 && !select_idle_checked &&
                        lpd.prompt_b && lpd.best_state == 3 && lpd.margin >= 1.5f &&
                        cerno_pid_list_has_listen(tree_pids, *n_tree) != 1) {
-                pd = lpd;
-                prompt_confirmed = 1;
+                select_idle_checked = 1;
+                if (cerno_prompt_select_tree_idle(ctx, t_chk0, silence_ms, tree_pids, *n_tree)) {
+                    pd = lpd;
+                    prompt_confirmed = 1;
+                }
             }
         }
+    }
+    if (!ends_with_nl && !select_idle_checked) {
+        ctx->prompt_stdin_since_ns = 0.0;
     }
 
     /*
