@@ -14,8 +14,8 @@
 **Cernibundus** (Latin: *"actively sifting and discerning"*) is a compact (**1.91M-parameter**, **2.3 MB INT8**) decode-free streaming neural trunk paired with ultra-lightweight specialist readout heads called **cernos**. Instead of polling logs with regexes or burning frontier LLM tokens on noisy terminal output, `cerno` attaches directly to raw `stdout`/`stderr` byte streams and emits strictly discrete semantic states and structured JSON alerts in microseconds—on a single CPU core, with zero GPU and zero Python/PyTorch runtime dependencies.
 
 - **Current Release (`cerno 2.2.0` — see [CHANGELOG.md](CHANGELOG.md)):**
-  - **Shipped Model (`s21_soup_12`):** `models/cernibundus_ssm.int8.cerno` (`sha256: 215225b99dbc`, `2.3 MB` W8A32 INT8 continual-learning soup over the `S4` Command-Attention trunk).
-  - **Calibrated Cutoffs (`models/cernibundus_ssm.int8.cerno.cutoffs`):** `eof_threshold=0.6800`, `sift_threshold=0.5800`, `susp_thresh=0.7600`, `susp_margin=1.1500`, `conf_thresh=0.9900`, `conf_margin=4.6000`.
+  - **Shipped Model (`s22_v3_top`):** `models/cernibundus_ssm.int8.cerno` (`sha256: 68880853472f`, `2.3 MB` W8A32 INT8 top-layer continual-learning adaptation over the `S4` Command-Attention trunk).
+  - **Calibrated Cutoffs (`models/cernibundus_ssm.int8.cerno.cutoffs`):** `eof_threshold=0.6900`, `sift_threshold=0.5700`, `susp_thresh=0.7300`, `susp_margin=1.0000`, `conf_thresh=0.9900`, `conf_margin=4.6000`.
 - **Single-core C11 + AVX2/FMA inference**: N-packed 6×16 W8A32 GEMV (`cerno_avx2_pack.inc.c`), `58.9 µs` (`0.059 ms`) base 5-head 1-byte trunk step; `~0.5 µs` marginal latency per additional specialist `cerno` head.
 - **Strict $O(1)$ per-stream state**: `38.27 KB` base recurrent state per stream (`+ 491 KB` command memory when Command Attention is enabled)—fitting thousands of concurrent streams inside CPU L3 cache.
 - **Lossless W8A32 quantization**: `0.00 pp` accuracy/F1 drop between FP32 and W8A32 INT8 (`max FP32 parity diff = 1e-5` vs. PyTorch).
@@ -103,7 +103,7 @@ Each `cerno` head is a compact `~9.5K`-parameter MLP (`RMSNorm(192) → Linear(1
 
 ### 4. Production Runtime Features (`cerno 2.2.0`)
 
-- **`cerno watch`**: Live process supervisor with `--monitor`, `--log/--tee`, `--fail-fast`, `--wake-on-alert` (wakes non-destructively on `mid_stream_fail:suspicion` and `stall:warning`—rc=1, `process_alive=true`, `child_pid`, `resume_offset`, pipe-draining to `--log`, default `180s` stall timeout and `3×` silent-CPU spinloop ceiling, `--stall-timeout 0` to disable—while terminating confirmed failures, strict 0-CPU local untimed deadlocks, or exiting `rc=0` on `server_ready`), `--keep-alive` (detaches cleanly once a server binds), `--stall-timeout`, and `--max-wait`. Fuses neural pre-EOS alerts loaded from `models/cernibundus_ssm.int8.cerno.cutoffs` (`susp_thresh=0.7800 / susp_margin=1.2700`, `conf_thresh=0.9900 / conf_margin=4.6000`) with Linux `/proc` ground truth:
+- **`cerno watch`**: Live process supervisor with `--monitor`, `--log/--tee`, `--fail-fast`, `--wake-on-alert` (wakes non-destructively on `mid_stream_fail:suspicion` and `stall:warning`—rc=1, `process_alive=true`, `child_pid`, `resume_offset`, pipe-draining to `--log`, default `180s` stall timeout and `3×` silent-CPU spinloop ceiling, `--stall-timeout 0` to disable—while terminating confirmed failures, strict 0-CPU local untimed deadlocks, or exiting `rc=0` on `server_ready`), `--keep-alive` (detaches cleanly once a server binds), `--stall-timeout`, and `--max-wait`. Fuses neural pre-EOS alerts loaded from `models/cernibundus_ssm.int8.cerno.cutoffs` (`susp_thresh=0.7300 / susp_margin=1.0000`, `conf_thresh=0.9900 / conf_margin=4.6000`) with Linux `/proc` ground truth:
   - `/proc/<pid>/syscall` + `wchan` for real stdin-wait prompt confirmation,
   - `/proc/net/tcp` + `/proc/net/tcp6` (`TCP_LISTEN`) for deterministic `server_ready`,
   - `/proc/<pid>/stat` + `task/*/stat` conserved CPU ticks for silent deadlock/stall detection,
@@ -167,17 +167,17 @@ Replaying `c12_wsp_v3` continuously over **120 complete multi-megabyte Neovim CI
 | Unseen tool families (blind held-out tools) | **`91.8%`** | **`4.3%`** |
 | Known tool families (held-out runs) | **`96.8%`** | **`2.9%`** |
 
-### Phase 5 — Autonomous Continual Learning (`S5` → `S21`)
+### Phase 5 — Autonomous Continual Learning (`S5` → `S22`)
 
-Subsequent releases (`s5_v2` → `s9` → `s10` → `s11` → `s12` → `s17_bpe_soup12` → `s18_soup_12` → `s19_soup_123` → **`s21_soup_12`**) continually adapt the `S4` Command-Attention trunk on leak-checked live captures using balanced-PCGrad continual updates, weight-space model soups, decoupled `.cutoffs` sidecar calibration (`eof_threshold` + `sift_threshold` + `susp`/`conf` margins), and a pinned 6-suite promotion gate with paired-bootstrap statistical testing and cumulative anti-drift limits against `S4` (see [CHANGELOG.md](CHANGELOG.md) for every promoted model digest and delta):
+Subsequent releases (`s5_v2` → `s9` → `s10` → `s11` → `s12` → `s17_bpe_soup12` → `s18_soup_12` → `s19_soup_123` → `s21_soup_12` → **`s22_v3_top`**) continually adapt the `S4` Command-Attention trunk on leak-checked live captures using balanced-PCGrad continual updates, weight-space model soups, decoupled `.cutoffs` sidecar calibration (`eof_threshold` + `sift_threshold` + `susp`/`conf` margins), and a pinned 6-suite promotion gate with paired-bootstrap statistical testing and cumulative anti-drift limits against `S4` (see [CHANGELOG.md](CHANGELOG.md) for every promoted model digest and delta):
 
-| Held-Out Evaluation Suite (Shipped INT8 `s21_soup_12`, `sha256: 215225b99dbc`) | EOF (`TP/FP`) | Sift (`TP/FP`) | Confirmed FP (`conf_fp`) |
+| Held-Out Evaluation Suite (Shipped INT8 `s22_v3_top`, `sha256: 68880853472f`) | EOF (`TP/FP`) | Sift (`TP/FP`) | Confirmed FP (`conf_fp`) |
 |---|---|---|---|
 | Held-out complete CI logs (`ship_queue_v2`, `91` fail / `129` pass) | **`89 / 0`** | **`91 / 0`** | **`0`** |
-| Held-out real developer/agent CLI sessions (`local_sessions_v1`, `70` fail / `5,044` pass) | **`56 / 27`** | **`60 / 23`** | **`0`** |
-| Unseen tool families (`command_breadth_v1`, `723` fail / `2,834` pass) | **`583 / 44`** | **`481 / 51`** | **`0`** |
-| Frozen continual-learning holdout (`941` live streams, AUC **`0.9010`**, `+0.0116` vs. `s19_soup_123`) | **`123 / 1`** | **`136 / 2`** | **`0`** |
-| Rolling fresh holdout (`83` recent streams, AUC **`0.9944`**, `+0.0009` vs. `s19_soup_123`) | **`14 / 0`** | **`12 / 1`** | **`0`** |
+| Held-out real developer/agent CLI sessions (`local_sessions_v1`, `70` fail / `5,044` pass) | **`55 / 25`** | **`60 / 21`** | **`0`** |
+| Unseen tool families (`command_breadth_v1`, `723` fail / `2,834` pass) | **`577 / 45`** | **`471 / 49`** | **`0`** |
+| Frozen continual-learning holdout (`1,623` live streams, AUC **`0.9308`**, `+0.0109` vs. `s21_soup_12`) | **`217 / 6`** | **`228 / 10`** | **`0`** |
+| Rolling fresh holdout (`182` recent streams, AUC **`0.9856`**, `0.0000` vs. `s21_soup_12`) | **`33 / 2`** | **`38 / 8`** | **`0`** |
 | Confirmed-error regression cohort (`3` fail / `4` pass) | **`3 / 0`** | — | **`0`** |
 
 > **Evaluation transparency:** Model-only benchmarks above score ordered raw bytes + command text only—no OS exit tokens, no `/proc` kernel rules, and no semantic overrides. Live `cerno watch` combines these neural alerts with deterministic Linux `/proc` and exit-code checks.
@@ -240,7 +240,7 @@ Before any opt-in capture leaves a machine (and again at the edge and on pull), 
 
 - `native/c/cernibundus_o1_s4.c` (+ modular `native/c/*.inc.c`) — Production zero-dependency C11 + AVX2/FMA $O(1)$ inference engine, N-packed 6×16 GEMV (`cerno_avx2_pack.inc.c`), Command Attention (`command_attention.inc.c`), per-user shell delegation (`cerno_user_delegate.inc.c`), RSI flight recorder (`capture_telemetry.inc.c`), `watch`/`tail`/`sift`/`acp-harness`, `PgidReaper`, and native agent hooks.
 - `native/rust/` — Pure Rust + AVX2/FMA $O(1)$ reference engine.
-- `models/cernibundus_ssm.int8.cerno` & `models/cernibundus_ssm.int8.cerno.cutoffs` — Shipped `s21_soup_12` (`sha256: 215225b99dbc`) W8A32 INT8 weights (`2.3 MB`) and calibrated operating cutoffs sidecar.
+- `models/cernibundus_ssm.int8.cerno` & `models/cernibundus_ssm.int8.cerno.cutoffs` — Shipped `s22_v3_top` (`sha256: 68880853472f`) W8A32 INT8 weights (`2.3 MB`) and calibrated operating cutoffs sidecar.
 - `CHANGELOG.md` — Public release and verified model promotion history.
 - `scripts/check-docs-sync.sh` — Automated parity check enforcing sync across runtime version, shipped model digest, `.cutoffs`, `README.md`, and `CHANGELOG.md`.
 - `code/models.py`, `code/stream_tokenizer.py`, `code/stream_watcher.py`, `code/export_cerno_binary.py` — PyTorch trunks (`TCN`, `SSM`, `Encoder`), `CernoBank`, rolling byte tokenizer, and `.cerno` binary exporter.

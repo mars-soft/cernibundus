@@ -1,6 +1,6 @@
-eof_threshold=0.6800
-sift_threshold=0.5800
-susp_thresh=0.7600
-susp_margin=1.1500
+eof_threshold=0.6900
+sift_threshold=0.5700
+susp_thresh=0.7300
+susp_margin=1.0000
 conf_thresh=0.9900
 conf_margin=4.6000
