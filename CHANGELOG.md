@@ -2,6 +2,12 @@
 
 All notable public releases, runtime changes, and verified model promotions for **Cernibundus (`cerno`)** are documented in this file.
 
+## [2026-12-20] — Model `s24_soup_12` (`sha256: b30906ddeca5`)
+
+### Model Update
+- **Promoted `s24_soup_12` (`models/cernibundus_ssm.int8.cerno` `sha256: b30906ddeca5`):** 2-way FP32 continual-learning model soup (`0.50 v1_bal` [`split_layer=0`] + `0.50 v2_smooth` [`split_layer=1`], trained from `s23_soup_123` on `19,481` leak-checked live captures after `#191` bounded `p95`/`p98` prior calibration, balanced EOF/pre-EOS DLA weights, and Phase 1A `confirmed_error` screening) quantized to W8A32 INT8 (`2.3 MB`) with calibrated sidecar `models/cernibundus_ssm.int8.cerno.cutoffs` (`eof_threshold=0.7100`, `sift_threshold=0.5300`, `susp_thresh=0.6700`, `susp_margin=0.7100`, `conf_thresh=0.9900`, `conf_margin=4.6000`).
+- Cleared the hardened 6-suite continual-learning promotion gate across `10,907` streams at `candidates_screened=5` (`alpha_eff=0.01`) with `0` confirmed false positives (`conf_fp = 0`), `+0.0066` paired-bootstrap `rsi_holdout` AUC gain (`0.9381 → 0.9447`, `LCB = +0.0022 > 0`; pooled holdout `delta_auc = +0.0076`, `LCB = +0.0030 > 0`; `fresh_holdout` `0.9310 → 0.9426`; `local_sessions` `0.9785 → 0.9801`), `-1` combined EOF FP (`971/71 → 969/70`), `+11` combined early mid-run TP at `0` FP increase (`237/24 → 248/24` across all 6 suites), and `-4` combined sift FP across the 5 sift suites (`882/65 → 859/61`) (`ship_queue` EOF `88/0` / mid `19/2` / sift `91/0`; `local_sessions` EOF `54/22` / mid `2/5` / sift `58/19`; `command_breadth` EOF `569/42` / mid `101/9` / sift `438/34`; `confirmed_error` EOF `3/0` / mid `1/0`; `rsi_holdout` EOF `236/6` / mid `124/8` / sift `250/8`; `fresh_holdout` EOF `19/0` / mid `1/0` / sift `22/0`).
+
 ## [2026-12-16] — Model `s23_soup_123` (`sha256: 95b0a14af51b`)
 
 ### Model Update
