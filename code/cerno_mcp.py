@@ -40,11 +40,6 @@ import sys
 import time
 from typing import Any
 
-# Strictly enforce CPU-only execution (never touch local display GPU)
-os.environ["CUDA_VISIBLE_DEVICES"] = ""
-os.environ["HIP_VISIBLE_DEVICES"] = ""
-os.environ["ROCR_VISIBLE_DEVICES"] = ""
-
 CODE_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = CODE_DIR.parent
 if str(CODE_DIR) not in sys.path:

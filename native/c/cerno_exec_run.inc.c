@@ -294,11 +294,6 @@ static int run_cerno_exec(const char *model_path, const char *invoked_prog, int 
         else unsetenv("CERNO_SHELL_WRAP_ONLY");
         unsetenv("_CERNO_WRAP_DEPTH");
         cerno_unset_mode_env();
-        if (!ctx->agent_shell_mode) {
-            setenv("CUDA_VISIBLE_DEVICES", "", 1);
-            setenv("HIP_VISIBLE_DEVICES", "", 1);
-            setenv("ROCR_VISIBLE_DEVICES", "", 1);
-        }
         signal(SIGINT, SIG_DFL);
         signal(SIGTERM, SIG_DFL);
         signal(SIGQUIT, SIG_DFL);

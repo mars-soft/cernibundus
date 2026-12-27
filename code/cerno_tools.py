@@ -32,10 +32,9 @@ import subprocess
 import time
 from typing import Any, Sequence
 
-# Strictly enforce CPU-only execution (never touch local display GPU)
-os.environ["CUDA_VISIBLE_DEVICES"] = ""
-os.environ["HIP_VISIBLE_DEVICES"] = ""
-os.environ["ROCR_VISIBLE_DEVICES"] = ""
+from cerno_child_env import mask_process_gpu_env, supervised_child_env
+
+mask_process_gpu_env()
 
 import torch
 
@@ -510,6 +509,7 @@ def cerno_watch_shell_task(
         command,
         shell=use_shell,
         cwd=cwd,
+        env=supervised_child_env(),
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
