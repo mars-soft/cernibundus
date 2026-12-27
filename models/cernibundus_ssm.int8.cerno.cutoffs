@@ -1,4 +1,4 @@
-eof_threshold=0.7100
+eof_threshold=0.7000
 sift_threshold=0.5300
 susp_thresh=0.6700
 susp_margin=0.7100

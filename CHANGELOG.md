@@ -2,6 +2,12 @@
 
 All notable public releases, runtime changes, and verified model promotions for **Cernibundus (`cerno`)** are documented in this file.
 
+## [2026-12-27] — Model `s25_soup_123` (`sha256: 735b8200bbdc`)
+
+### Model Update
+- **Promoted `s25_soup_123` (`models/cernibundus_ssm.int8.cerno` `sha256: 735b8200bbdc`):** 3-way FP32 continual-learning model soup (`0.34 v1_bal` [`split_layer=0`] + `0.33 v2_smooth` [`split_layer=1`] + `0.33 v3_top` [`split_layer=1`], trained from `s24_soup_12` on `26,103` training captures out of `28,672` leak-checked curated live captures—`2,569` held out; `+9,191` net-new curated records and `+3,346` failures—using stationary incremental DLA with Bayes EOF/pre-EOS logit adjustment, single-pass two-way soup prior calibration, and strict-Pareto cutoff de-creep) quantized to W8A32 INT8 (`2.3 MB`) with calibrated sidecar `models/cernibundus_ssm.int8.cerno.cutoffs` (`eof_threshold=0.7000`, `sift_threshold=0.5300`, `susp_thresh=0.6700`, `susp_margin=0.7100`, `conf_thresh=0.9900`, `conf_margin=4.6000`).
+- Cleared the hardened 6-suite continual-learning promotion gate across `11,467` streams at `candidates_screened=9` (`alpha_eff=0.0056`, `gen0_clamped=false`) with `0` confirmed false positives (`conf_fp = 0`), `+0.0051` paired-bootstrap `rsi_holdout` AUC gain (`0.9512 → 0.9563`, `LCB = +0.0013 > 0`; pooled holdout `delta_auc = +0.0051`, `LCB = +0.0013 > 0`; `local_sessions` `0.9801 → 0.9812`; `command_breadth` `0.9770 → 0.9774`), `+1` TP / `-4` FP combined EOF (`998/73 → 999/69`), `+8` TP / `-3` FP combined early mid-run (`266/25 → 274/22` across all 6 suites), `+4` TP / `0` FP combined sift (`889/64 → 893/64`), and `-6` raw pass-drift `LS+CB FP@0.50` (`96 → 90`) (`ship_queue` EOF `89/0` / mid `20/2` / sift `91/0`; `local_sessions` EOF `54/20` / mid `2/4` / sift `58/20`; `command_breadth` EOF `570/40` / mid `105/8` / sift `442/33`; `confirmed_error` EOF `2/0` / mid `1/0`; `rsi_holdout` EOF `281/9` / mid `146/8` / sift `299/11`; `fresh_holdout` EOF `3/0` / mid `0/0` / sift `3/0`).
+
 ## [2026-12-20] — Model `s24_soup_12` (`sha256: b30906ddeca5`)
 
 ### Model Update
