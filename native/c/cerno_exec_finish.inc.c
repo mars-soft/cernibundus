@@ -151,24 +151,39 @@ static int cerno_exec_finish_and_emit(
         ctx->tee_fd = -1;
     }
 
+    int has_verified_exit = (!is_tail_mode && !ctx->interrupted_early && child_exit_harvested && !ctx->left_process_alive);
+    int has_stream_bytes = ((ctx->total_stdout + ctx->total_stderr) > 0);
     float final_logits[TOTAL_LOGITS];
-    if ((ctx->total_stdout + ctx->total_stderr) > 0 || !ctx->interrupted_early) {
+    if (has_stream_bytes || has_verified_exit) {
         uint16_t fin_tok = !ctx->interrupted_early
-            ? (ctx->model->cmd_attn.present ? TOK_EOS : exit_code_to_token(exit_code))
+            ? (ctx->model->cmd_attn.present ? TOK_EOS : (has_verified_exit ? exit_code_to_token(exit_code) : TOK_DT_100MS))
             : ((strcmp(ctx->interrupt_reason, "cerno.stall") == 0 ||
                 strcmp(ctx->interrupt_reason, "cerno.stall_warning") == 0) ? TOK_DT_10S_IDLE : TOK_DT_100MS);
         cerno_probe_token(ctx->model, &ctx->st, fin_tok, final_logits);
     } else {
         memset(final_logits, 0, sizeof(final_logits));
         final_logits[0] = 10.0f;
+        final_logits[7] = 10.0f;
     }
-    int used_eos_probe = (!ctx->interrupted_early && ctx->model->cmd_attn.present);
+    int used_eos_probe = (!ctx->interrupted_early && ctx->model->cmd_attn.present && (has_stream_bytes || has_verified_exit));
     DecodedCernos raw_out = used_eos_probe
         ? decode_all_cernos_ex(final_logits, ctx->model->cutoffs.eof_thresh)
         : decode_all_cernos(final_logits);
     DecodedCernos fd_out = raw_out;
-    reconcile_domain_anchors(ctx->tail_buf, exit_code, !ctx->interrupted_early, &fd_out);
-    if (!ctx->interrupted_early && (killed_by_sigkill || exit_code == 137) && fd_out.rk_idx == 0) {
+    reconcile_domain_anchors(ctx->tail_buf, exit_code, has_verified_exit, &fd_out);
+    if (is_tail_mode && !ctx->interrupted_early) {
+        if (!has_stream_bytes && child_exit_harvested && exit_signal == 0 && exit_code != 0) {
+            fd_out.best_state = 2;
+            fd_out.outcome_idx = 2;
+        } else if (has_stream_bytes && fd_out.best_state <= 2) {
+            if (fd_out.outcome_idx == 2) {
+                fd_out.best_state = 2;
+            } else if (fd_out.outcome_idx == 1 && fd_out.best_state == 2) {
+                fd_out.best_state = 1;
+            }
+        }
+    }
+    if (has_verified_exit && (killed_by_sigkill || exit_code == 137) && fd_out.rk_idx == 0) {
         fd_out.rk_idx = 1;
     }
     ctx->cerno_infer_ns += (now_ns() - t_fin0);

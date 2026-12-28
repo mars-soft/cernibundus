@@ -97,44 +97,84 @@ static void build_agent_guidance(
                  elapsed_ms);
         return;
     }
-    if (d->best_state == 1 && exit_code == 0) {
+    if ((d->best_state == 1 && d->outcome_idx != 2 && (exit_code == 0 || is_tail_mode)) ||
+        (is_tail_mode && d->best_state == 0 && d->outcome_idx == 1)) {
         *action_out = "PROCEED";
-        snprintf(guidance_buf, guidance_cap,
-                 "Command completed cleanly (exit 0) in %.0fms.", elapsed_ms);
+        if (is_tail_mode) {
+            snprintf(guidance_buf, guidance_cap,
+                     "Tailed log completed cleanly in %.0fms.", elapsed_ms);
+        } else {
+            snprintf(guidance_buf, guidance_cap,
+                     "Command completed cleanly (exit 0) in %.0fms.", elapsed_ms);
+        }
         return;
     }
     if (d->auth_req) {
         *action_out = "PROVIDE_CREDENTIALS";
-        snprintf(guidance_buf, guidance_cap,
-                 "Command failed (exit %d) due to missing/expired authentication (401/403/permission denied); refresh credentials instead of retrying.",
-                 exit_code);
+        if (is_tail_mode) {
+            snprintf(guidance_buf, guidance_cap,
+                     "Tailed log shows missing/expired authentication (401/403/permission denied); refresh credentials instead of retrying.");
+        } else {
+            snprintf(guidance_buf, guidance_cap,
+                     "Command failed (exit %d) due to missing/expired authentication (401/403/permission denied); refresh credentials instead of retrying.",
+                     exit_code);
+        }
         return;
     }
     if (d->rk_idx == 1) {
         *action_out = "REDUCE_MEMORY_OR_DISK";
-        snprintf(guidance_buf, guidance_cap,
-                 "Process killed by memory exhaustion / SIGKILL (exit %d, OOM_KILLED); lower batch size, concurrency, or memory footprint.",
-                 exit_code);
+        if (is_tail_mode) {
+            snprintf(guidance_buf, guidance_cap,
+                     "Tailed log shows memory exhaustion / SIGKILL (OOM_KILLED); lower batch size, concurrency, or memory footprint.");
+        } else {
+            snprintf(guidance_buf, guidance_cap,
+                     "Process killed by memory exhaustion / SIGKILL (exit %d, OOM_KILLED); lower batch size, concurrency, or memory footprint.",
+                     exit_code);
+        }
         return;
     }
     if (d->rk_idx == 2) {
         *action_out = "REDUCE_MEMORY_OR_DISK";
-        snprintf(guidance_buf, guidance_cap,
-                 "Command failed (exit %d) due to filesystem exhaustion (DISK_FULL / ENOSPC); free disk space or change output path.",
-                 exit_code);
+        if (is_tail_mode) {
+            snprintf(guidance_buf, guidance_cap,
+                     "Tailed log shows filesystem exhaustion (DISK_FULL / ENOSPC); free disk space or change output path.");
+        } else {
+            snprintf(guidance_buf, guidance_cap,
+                     "Command failed (exit %d) due to filesystem exhaustion (DISK_FULL / ENOSPC); free disk space or change output path.",
+                     exit_code);
+        }
         return;
     }
     if (d->gc_idx != 0) {
         *action_out = "RESOLVE_GIT_STATE";
+        if (is_tail_mode) {
+            snprintf(guidance_buf, guidance_cap,
+                     "Tailed log shows git failure (%s); inspect git status, fetch/rebase, or resolve unmerged paths before retrying.",
+                     GC_NAMES[d->gc_idx]);
+        } else {
+            snprintf(guidance_buf, guidance_cap,
+                     "Git operation failed (exit %d, %s); inspect git status, fetch/rebase, or resolve unmerged paths before retrying.",
+                     exit_code, GC_NAMES[d->gc_idx]);
+        }
+        return;
+    }
+    if (is_tail_mode && d->best_state == 0 && d->outcome_idx != 2) {
+        *action_out = "PROCEED";
         snprintf(guidance_buf, guidance_cap,
-                 "Git operation failed (exit %d, %s); inspect git status, fetch/rebase, or resolve unmerged paths before retrying.",
-                 exit_code, GC_NAMES[d->gc_idx]);
+                 "Tailed log ended without a terminal failure marker in %.0fms; inspect tail_preview if needed.",
+                 elapsed_ms);
         return;
     }
     *action_out = "INSPECT_ERROR_OUTPUT";
-    snprintf(guidance_buf, guidance_cap,
-             "Command failed (exit %d) in %.0fms; inspect tail_preview traceback/compiler error to fix root cause.",
-             exit_code, elapsed_ms);
+    if (is_tail_mode) {
+        snprintf(guidance_buf, guidance_cap,
+                 "Tailed log indicates failure in %.0fms; inspect tail_preview traceback/compiler error to fix root cause.",
+                 elapsed_ms);
+    } else {
+        snprintf(guidance_buf, guidance_cap,
+                 "Command failed (exit %d) in %.0fms; inspect tail_preview traceback/compiler error to fix root cause.",
+                 exit_code, elapsed_ms);
+    }
 }
 
 static void reap_pgid(pid_t pgid) {
