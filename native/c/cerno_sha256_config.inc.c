@@ -1,5 +1,5 @@
 /*
- * cerno_sha256_config.inc.c — Pure-C11 FIPS-180-4 SHA-256 and Telemetry Config Helpers
+ * cerno_sha256_config.inc.c — Pure-C11 FIPS-180-4 SHA-256, Telemetry Config, and Spool Helpers
  *
  * Included by cernibundus_o1_s4.c before capture_telemetry.inc.c.
  */
@@ -336,5 +336,78 @@ static void cerno_model_provenance_hashes(const CernibundusModel *model, char mo
         cerno_sha256_bytes_hex(model->cutoffs.sidecar_raw, model->cutoffs.sidecar_len, cutoffs_sha);
     } else {
         snprintf(cutoffs_sha, 65, "default");
+    }
+}
+
+static void cerno_detect_harness_and_session(char harness[24], char session_hash[20], char project_hash[20]) {
+    const char *h = "cli";
+    const char *sess = NULL;
+    const char *t3_tid = getenv("T3CODE_THREAD_ID");
+    if (!t3_tid || !*t3_tid) t3_tid = getenv("T3_THREAD_ID");
+    if (getenv("CLAUDECODE") || getenv("CLAUDE_CODE_ENTRYPOINT") || getenv("CLAUDE_SESSION_ID")) {
+        h = "claude";
+        sess = getenv("CLAUDE_SESSION_ID");
+        if (!sess || !*sess) sess = getenv("CLAUDE_CODE_SESSION_ID");
+        if (!sess || !*sess) sess = t3_tid;
+    } else if (getenv("CODEX_THREAD_ID") || getenv("CODEX_SANDBOX") || getenv("CODEX_CI")) {
+        h = "codex";
+        sess = getenv("CODEX_THREAD_ID");
+        if (!sess || !*sess) sess = t3_tid;
+    } else if (getenv("ANTIGRAVITY_CONVERSATION_ID") || (t3_tid && *t3_tid)) {
+        h = getenv("ANTIGRAVITY_CONVERSATION_ID") ? "antigravity" : "t3-code";
+        sess = t3_tid;
+        if (!sess || !*sess) sess = getenv("ANTIGRAVITY_CONVERSATION_ID");
+    }
+    snprintf(harness, 24, "%s", h);
+    if (sess && *sess) {
+        char sh[65];
+        cerno_sha256_bytes_hex(sess, strlen(sess), sh);
+        memcpy(session_hash, sh, 16);
+        session_hash[16] = '\0';
+    } else {
+        snprintf(session_hash, 20, "unknown");
+    }
+    char cwd[1024];
+    if (getcwd(cwd, sizeof(cwd)) != NULL && cwd[0]) {
+        char ph[65];
+        cerno_sha256_bytes_hex(cwd, strlen(cwd), ph);
+        memcpy(project_hash, ph, 16);
+        project_hash[16] = '\0';
+    } else {
+        snprintf(project_hash, 20, "unknown");
+    }
+}
+
+static void cerno_maybe_trigger_spool_prune(const char *base_dir, int max_spool_mb) {
+    /* Automatic ring-buffer enforcement (N9): at most once per hour, check stamp and
+     * spawn detached `cerno-telemetry prune` without blocking the command hot path. */
+    if (!base_dir || !*base_dir || max_spool_mb <= 0) return;
+    char stamp_p[576];
+    int sn = snprintf(stamp_p, sizeof(stamp_p), "%s/.last_prune", base_dir);
+    if (sn <= 0 || (size_t)sn >= sizeof(stamp_p)) return;
+    struct stat st;
+    time_t now = time(NULL);
+    if (stat(stamp_p, &st) == 0 && (now - st.st_mtime) < 3600) {
+        return;
+    }
+    int sfd = open(stamp_p, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (sfd < 0) return;
+    close(sfd);
+
+    pid_t p = fork();
+    if (p == 0) {
+        pid_t p2 = fork();
+        if (p2 == 0) {
+            setpgid(0, 0);
+            close_reaper_inherited_fds(-1);
+            char mb_buf[24];
+            snprintf(mb_buf, sizeof(mb_buf), "%d", max_spool_mb);
+            execlp("cerno-telemetry", "cerno-telemetry", "prune", "--dir", base_dir, "--max-mb", mb_buf, (char *)NULL);
+            _exit(0);
+        }
+        _exit(0);
+    } else if (p > 0) {
+        int wst = 0;
+        while (waitpid(p, &wst, 0) < 0 && errno == EINTR) {}
     }
 }

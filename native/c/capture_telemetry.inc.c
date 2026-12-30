@@ -31,6 +31,7 @@ typedef struct {
     size_t max_stream_bytes;
     size_t stream_bytes;
     int truncated;
+    int write_failed;
     int stream_fd;
     int chunks_fd;
     uint32_t chunks_count;
@@ -40,84 +41,11 @@ typedef struct {
     int alert_count;
 } CernoCaptureRecorder;
 
-static void cerno_detect_harness_and_session(char harness[24], char session_hash[20], char project_hash[20]) {
-    const char *h = "cli";
-    const char *sess = NULL;
-    const char *t3_tid = getenv("T3CODE_THREAD_ID");
-    if (!t3_tid || !*t3_tid) t3_tid = getenv("T3_THREAD_ID");
-    if (getenv("CLAUDECODE") || getenv("CLAUDE_CODE_ENTRYPOINT") || getenv("CLAUDE_SESSION_ID")) {
-        h = "claude";
-        sess = getenv("CLAUDE_SESSION_ID");
-        if (!sess || !*sess) sess = getenv("CLAUDE_CODE_SESSION_ID");
-        if (!sess || !*sess) sess = t3_tid;
-    } else if (getenv("CODEX_THREAD_ID") || getenv("CODEX_SANDBOX") || getenv("CODEX_CI")) {
-        h = "codex";
-        sess = getenv("CODEX_THREAD_ID");
-        if (!sess || !*sess) sess = t3_tid;
-    } else if (getenv("ANTIGRAVITY_CONVERSATION_ID") || (t3_tid && *t3_tid)) {
-        h = getenv("ANTIGRAVITY_CONVERSATION_ID") ? "antigravity" : "t3-code";
-        sess = t3_tid;
-        if (!sess || !*sess) sess = getenv("ANTIGRAVITY_CONVERSATION_ID");
-    }
-    snprintf(harness, 24, "%s", h);
-    if (sess && *sess) {
-        char sh[65];
-        cerno_sha256_bytes_hex(sess, strlen(sess), sh);
-        memcpy(session_hash, sh, 16);
-        session_hash[16] = '\0';
-    } else {
-        snprintf(session_hash, 20, "unknown");
-    }
-    char cwd[1024];
-    if (getcwd(cwd, sizeof(cwd)) != NULL && cwd[0]) {
-        char ph[65];
-        cerno_sha256_bytes_hex(cwd, strlen(cwd), ph);
-        memcpy(project_hash, ph, 16);
-        project_hash[16] = '\0';
-    } else {
-        snprintf(project_hash, 20, "unknown");
-    }
-}
-
 static void cerno_capture_abort(CernoCaptureRecorder *cap) {
     if (!cap) return;
     if (cap->stream_fd >= 0) { close(cap->stream_fd); cap->stream_fd = -1; }
     if (cap->chunks_fd >= 0) { close(cap->chunks_fd); cap->chunks_fd = -1; }
     cap->enabled = 0;
-}
-
-static void cerno_maybe_trigger_spool_prune(const char *base_dir, int max_spool_mb) {
-    /* Automatic ring-buffer enforcement (N9): at most once per hour, check stamp and
-     * spawn detached `cerno-telemetry prune` without blocking the command hot path. */
-    if (!base_dir || !*base_dir || max_spool_mb <= 0) return;
-    char stamp_p[576];
-    int sn = snprintf(stamp_p, sizeof(stamp_p), "%s/.last_prune", base_dir);
-    if (sn <= 0 || (size_t)sn >= sizeof(stamp_p)) return;
-    struct stat st;
-    time_t now = time(NULL);
-    if (stat(stamp_p, &st) == 0 && (now - st.st_mtime) < 3600) {
-        return;
-    }
-    int sfd = open(stamp_p, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
-    if (sfd < 0) return;
-    close(sfd);
-
-    pid_t p = fork();
-    if (p == 0) {
-        pid_t p2 = fork();
-        if (p2 == 0) {
-            setpgid(0, 0);
-            close_reaper_inherited_fds(-1);
-            char mb_buf[24];
-            snprintf(mb_buf, sizeof(mb_buf), "%d", max_spool_mb);
-            execlp("cerno-telemetry", "cerno-telemetry", "prune", "--dir", base_dir, "--max-mb", mb_buf, (char *)NULL);
-            _exit(0);
-        }
-        _exit(0);
-    } else if (p > 0) {
-        int wst = 0;
-        while (waitpid(p, &wst, 0) < 0 && errno == EINTR) {}
-    }
 }
 
 static void cerno_capture_start(
@@ -206,9 +134,13 @@ static void cerno_capture_start(
     snprintf(path_buf, sizeof(path_buf), "%s/command.txt", cap->run_dir);
     int cfd = open(path_buf, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (cfd < 0) { free(cmd_buf); return; }
-    write_all_fd(cfd, cmd_buf, cmd_len);
-    close(cfd);
+    size_t cmd_w = write_all_fd_count(cfd, cmd_buf, cmd_len);
+    int cmd_rc = close(cfd);
     free(cmd_buf);
+    if (cmd_w != cmd_len || cmd_rc != 0) {
+        unlink(path_buf);
+        return;
+    }
 
     snprintf(path_buf, sizeof(path_buf), "%s/stream.bin", cap->run_dir);
     cap->stream_fd = open(path_buf, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
@@ -230,7 +162,7 @@ static inline void cerno_capture_feed_chunk(
     int is_stderr,
     uint32_t dt_us
 ) {
-    if (!cap || !cap->enabled || len == 0) return;
+    if (!cap || !cap->enabled || cap->write_failed || len == 0) return;
     if (cap->stream_bytes >= cap->max_stream_bytes || cap->chunks_count >= CERNO_CAPTURE_MAX_CHUNKS) {
         cap->truncated = 1;
         return;
@@ -242,13 +174,20 @@ static inline void cerno_capture_feed_chunk(
         cap->truncated = 1;
     }
     uint32_t off = (uint32_t)cap->stream_bytes;
-    write_all_fd(cap->stream_fd, data, take);
-    cerno_sha256_update(&cap->stream_sha, data, take);
-    cap->stream_bytes += take;
+    size_t wrote = write_all_fd_count(cap->stream_fd, data, take);
+    if (wrote != take) {
+        cap->truncated = 1;
+        cap->write_failed = 1;
+    }
+    if (wrote == 0) {
+        return;
+    }
+    cerno_sha256_update(&cap->stream_sha, data, wrote);
+    cap->stream_bytes += wrote;
 
     if (cap->chunks_count < CERNO_CAPTURE_MAX_CHUNKS) {
         uint8_t rec[16];
-        uint32_t t32 = (uint32_t)take;
+        uint32_t t32 = (uint32_t)wrote;
         rec[0]  = (uint8_t)(off & 0xFFu);        rec[1]  = (uint8_t)((off >> 8) & 0xFFu);
         rec[2]  = (uint8_t)((off >> 16) & 0xFFu); rec[3] = (uint8_t)((off >> 24) & 0xFFu);
         rec[4]  = (uint8_t)(t32 & 0xFFu);        rec[5]  = (uint8_t)((t32 >> 8) & 0xFFu);
@@ -257,7 +196,12 @@ static inline void cerno_capture_feed_chunk(
         rec[10] = (uint8_t)((dt_us >> 16) & 0xFFu); rec[11] = (uint8_t)((dt_us >> 24) & 0xFFu);
         rec[12] = (uint8_t)(is_stderr ? 1u : 0u);
         rec[13] = 0u; rec[14] = 0u; rec[15] = 0u;
-        write_all_fd(cap->chunks_fd, rec, sizeof(rec));
+        if (write_all_fd_count(cap->chunks_fd, rec, sizeof(rec)) != sizeof(rec)) {
+            cap->truncated = 1;
+            cap->write_failed = 1;
+            cerno_capture_abort(cap);
+            return;
+        }
         cerno_sha256_update(&cap->chunks_sha, rec, sizeof(rec));
         cap->chunks_count++;
     }
@@ -311,8 +255,23 @@ static void cerno_capture_finalize(
 ) {
     if (!cap || !cap->enabled) return;
 
-    if (cap->stream_fd >= 0) { close(cap->stream_fd); cap->stream_fd = -1; }
-    if (cap->chunks_fd >= 0) { close(cap->chunks_fd); cap->chunks_fd = -1; }
+    int close_err = 0;
+    if (cap->stream_fd >= 0) {
+        if (close(cap->stream_fd) != 0) {
+            close_err = 1;
+        }
+        cap->stream_fd = -1;
+    }
+    if (cap->chunks_fd >= 0) {
+        if (close(cap->chunks_fd) != 0) {
+            close_err = 1;
+        }
+        cap->chunks_fd = -1;
+    }
+    if (close_err) {
+        cap->enabled = 0;
+        return;
+    }
 
     char stream_sha[65], chunks_sha[65], model_sha[65], cutoffs_sha[65];
     cerno_sha256_final_hex(&cap->stream_sha, stream_sha);
@@ -320,7 +279,7 @@ static void cerno_capture_finalize(
     cerno_model_provenance_hashes(model, model_sha, cutoffs_sha);
 
     int has_verified_exit = (!is_tail_mode && !interrupted_early && child_exited && !left_process_alive);
-    int complete = (has_verified_exit && !cap->truncated);
+    int complete = (has_verified_exit && !cap->truncated && !cap->write_failed);
 
     const char *channel = "unknown";
     if (total_stderr == 0 && total_stdout > 0) channel = "stdout";
@@ -455,7 +414,8 @@ static void cerno_capture_finalize(
     }
     fprintf(rf, "]\n");
     fprintf(rf, "}\n");
-    if (fclose(rf) != 0) {
+    int rf_err = ferror(rf) || (fflush(rf) != 0);
+    if (fclose(rf) != 0 || rf_err) {
         unlink(tmp_path);
         cap->enabled = 0;
         return;

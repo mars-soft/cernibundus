@@ -1,6 +1,6 @@
 /* FD/JSON helpers, portable model path resolver, MCP launcher, and /proc tree inspection. */
 
-static void write_all_fd(int fd, const void *buf, size_t count) {
+static size_t write_all_fd_count(int fd, const void *buf, size_t count) {
     const uint8_t *p = (const uint8_t *)buf;
     size_t rem = count;
     while (rem > 0) {
@@ -18,6 +18,11 @@ static void write_all_fd(int fd, const void *buf, size_t count) {
             break;
         }
     }
+    return count - rem;
+}
+
+static void write_all_fd(int fd, const void *buf, size_t count) {
+    (void)write_all_fd_count(fd, buf, count);
 }
 
 static void json_escape_into(char *dst, size_t dst_cap, const char *src, size_t max_src) {
