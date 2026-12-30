@@ -1,5 +1,51 @@
 /* Live chunk feeding, mid-stream failure alerts, and edge interrupt detectors for `cerno_exec`. */
 
+static int cerno_is_truthy_env(const char *v) {
+    if (!v || !*v) return 0;
+    while (*v && isspace((unsigned char)*v)) v++;
+    char low[16];
+    size_t i = 0;
+    while (v[i] && !isspace((unsigned char)v[i]) && i + 1 < sizeof(low)) {
+        low[i] = (char)tolower((unsigned char)v[i]);
+        i++;
+    }
+    const char *rest = v + i;
+    while (*rest && isspace((unsigned char)*rest)) rest++;
+    if (*rest != '\0') return 0;
+    low[i] = '\0';
+    return (strcmp(low, "1") == 0 || strcmp(low, "true") == 0 ||
+            strcmp(low, "on") == 0 || strcmp(low, "yes") == 0);
+}
+
+static int cerno_env_is_active(const char *v) {
+    if (!v) return 0;
+    while (*v && isspace((unsigned char)*v)) v++;
+    return (*v != '\0' && !cerno_is_falsy_env(v)) ? 1 : 0;
+}
+
+static int cerno_is_claude_streaming_env(void) {
+    if (cerno_env_is_active(getenv("CODEX_THREAD_ID")) ||
+        cerno_env_is_active(getenv("CODEX_SANDBOX")) ||
+        cerno_env_is_active(getenv("CODEX_CI")) ||
+        cerno_env_is_active(getenv("ANTIGRAVITY_CONVERSATION_ID"))) {
+        return 0;
+    }
+    return (cerno_env_is_active(getenv("CLAUDECODE")) ||
+            cerno_env_is_active(getenv("CLAUDE_CODE_ENTRYPOINT")) ||
+            cerno_env_is_active(getenv("CLAUDE_SESSION_ID")) ||
+            cerno_env_is_active(getenv("CLAUDE_CODE_SESSION_ID"))) ? 1 : 0;
+}
+
+static int cerno_resolve_wake_on_alert(int monitor_mode, int agent_shell_mode) {
+    if (agent_shell_mode || !monitor_mode) return 0;
+    const char *woa_env = getenv("CERNO_WAKE_ON_ALERT");
+    if (woa_env && woa_env[0]) {
+        if (cerno_is_falsy_env(woa_env)) return 0;
+        if (cerno_is_truthy_env(woa_env)) return 1;
+    }
+    return cerno_is_claude_streaming_env() ? 0 : 1;
+}
+
 static int cerno_exec_check_stdin_prompt(
     CernoExecCtx *ctx,
     double t_chk0,

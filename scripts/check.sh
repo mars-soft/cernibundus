@@ -100,7 +100,7 @@ elif [[ -f "$ROOT/runs/s4_preeos_v4/ssm/cernibundus_ssm.int8.cerno" ]]; then
   MODEL_PATH="$ROOT/runs/s4_preeos_v4/ssm/cernibundus_ssm.int8.cerno"
 fi
 if [[ -n "$MODEL_PATH" ]]; then
-  env -u CERNO_EXEC_ACTIVE CERNO_MODEL_PATH="$(realpath -s "$MODEL_PATH")" ROOT_DIR="$ROOT" python3 - "$BIN" "$TMPDIR" <<'PY'
+  env -u CERNO_EXEC_ACTIVE -u CERNO_WAKE_ON_ALERT -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_SESSION_ID -u CLAUDE_CODE_SESSION_ID -u CODEX_THREAD_ID -u CODEX_SANDBOX -u CODEX_CI -u ANTIGRAVITY_CONVERSATION_ID CERNO_MODEL_PATH="$(realpath -s "$MODEL_PATH")" ROOT_DIR="$ROOT" python3 - "$BIN" "$TMPDIR" <<'PY'
 import json, subprocess, sys
 
 cerno_bin, tmpdir = sys.argv[1], sys.argv[2]
@@ -114,9 +114,9 @@ p = subprocess.run(
 evs = [json.loads(l) for l in p.stdout.splitlines() if l.strip()]
 assert len(evs) == 1 and evs[0]["event"] == "exited" and evs[0]["exit_code"] == 0 and not evs[0]["mid_stream_fail"], evs
 
-# 2. Live mid-stream AssertionError before exit
+# 2. Live mid-stream AssertionError before exit (streaming mode via --stream)
 p = subprocess.run(
-    [cerno_bin, "watch", "--monitor", "--log", f"{tmpdir}/fail.log", "--",
+    [cerno_bin, "watch", "--monitor", "--stream", "--log", f"{tmpdir}/fail.log", "--",
      "python3", "-u", "-c",
      'import sys, time; print("running...", flush=True); time.sleep(0.05); '
      'print("AssertionError: expected 200 got 500", file=sys.stderr, flush=True); time.sleep(0.5); sys.exit(1)'],
@@ -127,7 +127,7 @@ evs = [json.loads(l) for l in p.stdout.splitlines() if l.strip()]
 assert any(e["event"] == "mid_stream_fail" for e in evs), evs
 assert evs[-1]["event"] == "exited" and evs[-1]["exit_code"] == 1, evs
 
-# 3. server_ready in --monitor stays alive and emits no bogus mid_stream_fail
+# 3. server_ready in streaming --monitor stays alive and emits no bogus mid_stream_fail
 srv_code = (
     'import socket, time; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); '
     's.bind(("127.0.0.1", 0)); port=s.getsockname()[1]; s.listen(5); '
@@ -136,7 +136,7 @@ srv_code = (
     'print("PASS flow", flush=True); s.close()'
 )
 p = subprocess.run(
-    [cerno_bin, "watch", "--monitor", "--log", f"{tmpdir}/srv.log", "--", "python3", "-u", "-c", srv_code],
+    [cerno_bin, "watch", "--monitor", "--stream", "--log", f"{tmpdir}/srv.log", "--", "python3", "-u", "-c", srv_code],
     text=True, capture_output=True, check=True,
 )
 evs = [json.loads(l) for l in p.stdout.splitlines() if l.strip()]
@@ -224,7 +224,8 @@ assert p.returncode == 3, p.returncode
 evs = [json.loads(l) for l in p.stdout.splitlines() if l.strip()]
 assert evs[-1]["event"] == "exited" and evs[-1]["exit_code"] == 3 and "ACTION_REQUIRED" in evs[-1]["tail"], evs
 
-# 8. --wake-on-alert wakes immediately on server_ready (exit 0) and on confirmed mid_stream_fail in tail (exit 1)
+# 8. Default --monitor wakes immediately on server_ready (exit 0) and on confirmed mid_stream_fail in tail (exit 1)
+#    without needing --wake-on-alert (while --wake-on-alert remains accepted and Claude Monitor auto-streams)
 srv_wake_code = (
     'import socket, time; s=socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); '
     's.bind(("127.0.0.1", 0)); port=s.getsockname()[1]; s.listen(5); '
@@ -232,7 +233,7 @@ srv_wake_code = (
     'print("INFO:     Application startup complete.", flush=True); time.sleep(30); s.close()'
 )
 p = subprocess.run(
-    [cerno_bin, "watch", "--monitor", "--wake-on-alert", "--log", f"{tmpdir}/srv_wake.log", "--", "python3", "-u", "-c", srv_wake_code],
+    [cerno_bin, "watch", "--monitor", "--log", f"{tmpdir}/srv_wake.log", "--", "python3", "-u", "-c", srv_wake_code],
     text=True, capture_output=True, timeout=10, check=True,
 )
 evs = [json.loads(l) for l in p.stdout.splitlines() if l.strip()]
@@ -248,14 +249,14 @@ writer = subprocess.Popen(
 )
 try:
     p = subprocess.run(
-        [cerno_bin, "tail", "--monitor", "--wake-on-alert", "-F", f"--pid={writer.pid}", "tail_wake.log"],
+        [cerno_bin, "tail", "--monitor", "-F", f"--pid={writer.pid}", "tail_wake.log"],
         cwd=tmpdir, text=True, capture_output=True, timeout=10,
     )
     assert p.returncode == 1, p.returncode
     evs = [json.loads(l) for l in p.stdout.splitlines() if l.strip()]
     assert any(e["event"] == "mid_stream_fail" and e["level"] == "confirmed" for e in evs), evs
     assert evs[-1]["event"] == "interrupted" and evs[-1]["reason"] == "cerno.outcome_fail", evs
-    assert writer.poll() is None, "cerno tail --wake-on-alert must not kill the watched PID"
+    assert writer.poll() is None, "cerno tail --monitor must not kill the watched PID"
 finally:
     writer.terminate()
     writer.wait(timeout=5)
@@ -391,9 +392,9 @@ p_pass = subprocess.run(
      "import sys, time; print('hello stdout /home/alice/proj'); time.sleep(0.03); print('warn stderr', file=sys.stderr)"],
     env=cap_env, text=True, capture_output=True, check=True,
 )
-# 12b. Failing run with mid-stream AssertionError traceback
+# 12b. Failing run with mid-stream AssertionError traceback (streaming mode completes to EOF)
 p_fail = subprocess.run(
-    [cerno_bin, "watch", "--monitor", "--", "python3", "-u", "-c",
+    [cerno_bin, "watch", "--monitor", "--stream", "--", "python3", "-u", "-c",
      'import sys, time; print("running...", flush=True); time.sleep(0.05); '
      'print("Traceback (most recent call last):\\n  File \\"a.py\\", line 1\\nAssertionError: expected 200 got 500", file=sys.stderr, flush=True); '
      'time.sleep(0.5); sys.exit(1)'],

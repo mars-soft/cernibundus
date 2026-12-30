@@ -69,9 +69,9 @@ static int parse_strict_nonneg_double(const char *s, double *out) {
     return 1;
 }
 
-static void cerno_unset_mode_env(void) {
+static void cerno_unset_mode_env(int preserve_wake_on_alert) {
     unsetenv("CERNO_MONITOR_MODE");
-    unsetenv("CERNO_WAKE_ON_ALERT");
+    if (!preserve_wake_on_alert) unsetenv("CERNO_WAKE_ON_ALERT");
     unsetenv("CERNO_FAIL_FAST");
     unsetenv("CERNO_KEEP_SERVER_ALIVE");
     unsetenv("CERNO_TEE_PATH");
@@ -128,7 +128,7 @@ static int run_cerno_exec(const char *model_path, const char *invoked_prog, int 
         }
     }
     if (is_bypass || active_bypass || !__builtin_cpu_supports("avx2")) {
-        if (emit_json_summary) cerno_unset_mode_env();
+        if (emit_json_summary) cerno_unset_mode_env(0);
         int brc = cerno_bypass_exec_reaping_pid(exec_argv, tail_watch_pid);
         free(sh_argv);
         return brc;
@@ -137,7 +137,7 @@ static int run_cerno_exec(const char *model_path, const char *invoked_prog, int 
     double t_load0 = now_ns();
     CernibundusModel *model = cerno_load_model_ex(model_path, 1);
     if (!model) {
-        if (emit_json_summary) cerno_unset_mode_env();
+        if (emit_json_summary) cerno_unset_mode_env(0);
         int brc = cerno_bypass_exec_reaping_pid(exec_argv, tail_watch_pid);
         free(sh_argv);
         return brc;
@@ -146,7 +146,7 @@ static int run_cerno_exec(const char *model_path, const char *invoked_prog, int 
     int out_pipe[2], err_pipe[2];
     if (pipe(out_pipe) < 0) {
         cerno_free_model(model);
-        if (emit_json_summary) cerno_unset_mode_env();
+        if (emit_json_summary) cerno_unset_mode_env(0);
         int brc = cerno_bypass_exec_reaping_pid(exec_argv, tail_watch_pid);
         free(sh_argv);
         return brc;
@@ -155,7 +155,7 @@ static int run_cerno_exec(const char *model_path, const char *invoked_prog, int 
         close(out_pipe[0]);
         close(out_pipe[1]);
         cerno_free_model(model);
-        if (emit_json_summary) cerno_unset_mode_env();
+        if (emit_json_summary) cerno_unset_mode_env(0);
         int brc = cerno_bypass_exec_reaping_pid(exec_argv, tail_watch_pid);
         free(sh_argv);
         return brc;
@@ -189,8 +189,7 @@ static int run_cerno_exec(const char *model_path, const char *invoked_prog, int 
     ctx->monitor_mode = (mon_env && strcmp(mon_env, "1") == 0) ? 1 : 0;
     const char *ff_env = ctx->agent_shell_mode ? NULL : getenv("CERNO_FAIL_FAST");
     ctx->fail_fast = (ff_env && strcmp(ff_env, "1") == 0) ? 1 : 0;
-    const char *woa_env = ctx->agent_shell_mode ? NULL : getenv("CERNO_WAKE_ON_ALERT");
-    ctx->wake_on_alert = (woa_env && strcmp(woa_env, "1") == 0) ? 1 : 0;
+    ctx->wake_on_alert = cerno_resolve_wake_on_alert(ctx->monitor_mode, ctx->agent_shell_mode);
     const char *tee_env = ctx->agent_shell_mode ? NULL : getenv("CERNO_TEE_PATH");
     if (ctx->monitor_mode) {
         ctx->passthrough = 0;
@@ -293,7 +292,7 @@ static int run_cerno_exec(const char *model_path, const char *invoked_prog, int 
         if (ctx->agent_shell_mode) setenv("CERNO_SHELL_WRAP_ONLY", "1", 1);
         else unsetenv("CERNO_SHELL_WRAP_ONLY");
         unsetenv("_CERNO_WRAP_DEPTH");
-        cerno_unset_mode_env();
+        cerno_unset_mode_env(ctx->agent_shell_mode);
         signal(SIGINT, SIG_DFL);
         signal(SIGTERM, SIG_DFL);
         signal(SIGQUIT, SIG_DFL);

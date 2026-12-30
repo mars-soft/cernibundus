@@ -12,36 +12,44 @@ description: O(1) semantic stream sifting and process/log watching (`cerno` CLI 
 **NEVER** wrap a background job in `tail -F <log> | grep ...` or `while ... sleep` inside `Monitor` (enforced by `cerno-monitor-guard` `PreToolUse` hook). Use `cerno`'s `--monitor` mode instead:
 
 ```bash
-# Preferred: run the command directly under cerno inside Monitor.
-# - Tees full raw output to <logfile> without spamming Monitor stdout.
-# - Wakes Monitor immediately with one JSON line on live mid-stream failures
-#   (`mid_stream_fail`), interactive prompts (`NEEDS_INPUT`), retry/hang loops
-#   (`STUCK_LOOP`), or dev server boot (`SERVER_READY`).
-# - Always emits a final JSON wake line on process exit with the exact OS exit_code.
+# Preferred: run the command directly under cerno.
+# - Tees full raw output to <logfile> without spamming stdout.
+# - Wake-on-alert is ON by default in exit-based harnesses (Antigravity, Codex,
+#   T3 Code, generic CLI) and auto-switches to streaming mode inside Claude `Monitor`
+#   (`CLAUDECODE` / `CLAUDE_CODE_ENTRYPOINT` / `CLAUDE_SESSION_ID` / `CLAUDE_CODE_SESSION_ID`).
+# - Explicit overrides: `--no-wake-on-alert` / `--stream` / `CERNO_WAKE_ON_ALERT=0`
+#   force streaming mode; `--wake-on-alert` / `CERNO_WAKE_ON_ALERT=1` force wake-on-alert
+#   (accepted as backwards-compatible flags everywhere).
+# - Emits JSON lines on live mid-stream failures (`mid_stream_fail`), interactive
+#   prompts (`NEEDS_INPUT`), retry/hang loops (`STUCK_LOOP`), stalls (`stall`), or
+#   dev server boot (`SERVER_READY`), plus a final JSON line on exit.
 cerno watch --monitor --log /tmp/run.log -- <cmd> [args...]
 
-# Fail-fast variant: terminate the command early on confirmed mid-stream failure.
+# Fail-fast variant: skip non-destructive suspicion/stall detach so confirmed
+# mid-stream failures (and strict 0-CPU local untimed deadlocks when wake-on-alert
+# is active) terminate early.
 cerno watch --monitor --log /tmp/run.log --fail-fast -- <cmd> [args...]
 
-# Exit-based harness variant (Antigravity / Codex / T3 Code background runs):
+# Exit-based harness behavior (default ON outside Claude `Monitor`; `--wake-on-alert` optional):
 # - server_ready: exits rc=0 (--keep-alive keeps server up).
 # - mid_stream_fail:suspicion: wakes immediately (rc=1, process_alive=true, child_pid=<pid>, resume_offset=<byte>)
 #   WITHOUT killing the command so the agent can inspect <log> and decide whether to kill
-#   child_pid or continue watching (`cerno tail --monitor --wake-on-alert -c +<resume_offset> -F --pid <pid> <log>`).
+#   child_pid or continue watching (`cerno tail --monitor -c +<resume_offset> -F --pid <pid> <log>`).
 #   Always pass `--log <file>` so post-wake output continues draining to disk.
 # - stall:warning (`cerno.stall_warning`): wakes non-destructively (rc=1, process_alive=true, child_pid=<pid>,
-#   resume_offset=<byte>) after `--stall-timeout` (default 180s for both `watch --monitor --wake-on-alert` and
-#   `tail --monitor --wake-on-alert`; 3x = 540s ceiling for silent busy-CPU loops; `--stall-timeout 0` disables).
-#   The command (or `--pid` in tail mode) stays alive; inspect `<log>` and either terminate `child_pid` or re-attach
-#   with `cerno tail --monitor --wake-on-alert -c +<resume_offset> -F --pid <pid> <log>`.
+#   resume_offset=<byte>) after `--stall-timeout` (default 180s for both `watch --monitor` and
+#   `tail --monitor` when wake-on-alert is active; 3x = 540s ceiling for silent busy-CPU loops;
+#   `--stall-timeout 0` disables). The command (or `--pid` in tail mode) stays alive; inspect `<log>`
+#   and either terminate `child_pid` or re-attach with `cerno tail --monitor -c +<resume_offset> -F --pid <pid> <log>`.
 #   Confirmed strict 0-CPU local untimed deadlocks still terminate early (`cerno.stall`, rc=124).
 # - mid_stream_fail:confirmed: exits rc=1 (reaps child unless --keep-alive or `cerno tail`).
-#   Adding `--fail-fast` with `--wake-on-alert` skips non-destructive suspicion/stall detach so confirmed failure/deadlock kills the child.
-cerno watch --monitor --wake-on-alert --keep-alive --log /tmp/srv.log -- <server_cmd>
-cerno tail --monitor --wake-on-alert -F --pid <pid> /tmp/run.log
-
-# Already-running process writing to a log file: follow log + exit cleanly when PID exits.
+cerno watch --monitor --keep-alive --log /tmp/srv.log -- <server_cmd>
 cerno tail --monitor -F --pid <pid> /tmp/run.log
+
+# Force streaming mode (never detach early on suspicion/server_ready/stall:warning;
+# automatic inside Claude `Monitor`):
+cerno watch --monitor --stream --log /tmp/run.log -- <cmd> [args...]
+cerno tail --monitor --no-wake-on-alert -F --pid <pid> /tmp/run.log
 ```
 
 ## Core Rules & Division of Responsibility
@@ -57,7 +65,7 @@ cerno tail --monitor -F --pid <pid> /tmp/run.log
    - `ship-queue` requires an active `ship-queue watch <JOB>` or `tail -F .../jobs/<ID>/log` watcher process (explicitly allowed by `cerno-monitor-guard`).
    - Always run `ship-queue watch <JOB>` as instructed by `ship-queue`, or use `cerno ship-watch <JOB>` to inspect a snapshot.
 3. **Run Long Follow Modes in `Monitor` or Background**:
-   - Foreground Bash tool calls often time out at 120s. Run long `cerno watch --monitor` / `cerno tail --monitor -F` commands inside `Monitor` (streaming mode: unlimited wait, non-destructive `stall:warning` alerts without stall-kill) or as background tasks with `--wake-on-alert` (exits rc=1 non-destructively on `stall:warning` after `--stall-timeout`, default 180s, `--stall-timeout 0` to disable).
+   - Foreground Bash tool calls often time out at 120s. Run long `cerno watch --monitor` / `cerno tail --monitor -F` commands inside Claude `Monitor` (auto-streams with unlimited wait and non-destructive `stall:warning` lines without stall-kill) or as background tasks in exit-based harnesses (wake-on-alert is active by default, exiting `rc=1` non-destructively on `stall:warning` after `--stall-timeout`, default 180s; `--stall-timeout 0` disables; `--no-wake-on-alert` / `--stream` / `CERNO_WAKE_ON_ALERT=0` forces streaming mode).
 
 ---
 

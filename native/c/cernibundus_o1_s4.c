@@ -150,8 +150,8 @@ int main(int argc, char **argv) {
         if (argc <= 1 || strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0) {
             printf("cerno — Zero-Dependency C11 + AVX2 O(1) Stream Sifting CLI (s4_preeos_v4)\n");
             printf("Usage:\n");
-            printf("  cerno watch [--monitor] [--log <file>] [--fail-fast] [--wake-on-alert] [--keep-alive] [--stall-timeout <sec>] [--max-wait <sec>] [--cwd <dir>] [--passthrough] -- <cmd> [args...]\n");
-            printf("  cerno tail [--monitor] [-F] [-n <lines> | -c <bytes>] [--pid <pid>] [--fail-fast] [--wake-on-alert] [--stall-timeout <sec>] [--max-wait <sec>] <logfile>\n");
+            printf("  cerno watch [--monitor] [--log <file>] [--fail-fast] [--wake-on-alert | --no-wake-on-alert | --stream] [--keep-alive] [--stall-timeout <sec>] [--max-wait <sec>] [--cwd <dir>] [--passthrough] -- <cmd> [args...]\n");
+            printf("  cerno tail [--monitor] [-F] [-n <lines> | -c <bytes>] [--pid <pid>] [--fail-fast] [--wake-on-alert | --no-wake-on-alert | --stream] [--stall-timeout <sec>] [--max-wait <sec>] <logfile>\n");
             printf("  cerno sift [cerno.state] [--stderr] [--dt-ms <ms>] [\"<text>\"]\n");
             printf("  cerno telemetry status|local|share|export|validate|index|prune [args...]\n");
             printf("  cerno acp-harness -- <localharness_binary> [args...]\n");
@@ -264,7 +264,8 @@ int main(int argc, char **argv) {
         const char *cwd = NULL;
         while (i < argc && strncmp(argv[i], "-", 1) == 0 && strcmp(argv[i], "--") != 0) {
             if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
-                printf("Usage: cerno watch [--monitor] [--log <file>] [--fail-fast] [--wake-on-alert] [--keep-alive] [--stall-timeout <sec>] [--max-wait <sec>] [--cwd <dir>] [--passthrough] -- <cmd> [args...]\n");
+                printf("Usage: cerno watch [--monitor] [--log <file>] [--fail-fast] [--wake-on-alert | --no-wake-on-alert | --stream] [--keep-alive] [--stall-timeout <sec>] [--max-wait <sec>] [--cwd <dir>] [--passthrough] -- <cmd> [args...]\n");
+                printf("  In --monitor mode, wake-on-alert is ON by default (OFF in Claude Monitor or with --no-wake-on-alert / --stream / CERNO_WAKE_ON_ALERT=0).\n");
                 return 0;
             } else if (strcmp(argv[i], "--max-wait") == 0) {
                 if (i + 1 >= argc) {
@@ -310,6 +311,9 @@ int main(int argc, char **argv) {
                 i++;
             } else if (strcmp(argv[i], "--wake-on-alert") == 0) {
                 setenv("CERNO_WAKE_ON_ALERT", "1", 1);
+                i++;
+            } else if (strcmp(argv[i], "--no-wake-on-alert") == 0 || strcmp(argv[i], "--stream") == 0) {
+                setenv("CERNO_WAKE_ON_ALERT", "0", 1);
                 i++;
             } else if ((strcmp(argv[i], "--log") == 0 || strcmp(argv[i], "--tee") == 0) && i + 1 < argc) {
                 setenv("CERNO_TEE_PATH", argv[i + 1], 1);

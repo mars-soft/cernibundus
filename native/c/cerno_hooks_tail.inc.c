@@ -215,7 +215,8 @@ static int run_cerno_tail_c(const char *model_path, int argc, char **argv) {
     const char *pid_str = NULL;
     for (int i = 0; i < argc; ++i) {
         if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
-            printf("Usage: cerno tail [--monitor] [-F] [-n <lines> | -c <bytes>] [--pid <pid>] [--fail-fast] [--wake-on-alert] [--stall-timeout <sec>] [--max-wait <sec>] <logfile>\n");
+            printf("Usage: cerno tail [--monitor] [-F] [-n <lines> | -c <bytes>] [--pid <pid>] [--fail-fast] [--wake-on-alert | --no-wake-on-alert | --stream] [--stall-timeout <sec>] [--max-wait <sec>] <logfile>\n");
+            printf("  In --monitor mode, wake-on-alert is ON by default (OFF in Claude Monitor or with --no-wake-on-alert / --stream / CERNO_WAKE_ON_ALERT=0).\n");
             return 0;
         } else if ((strcmp(argv[i], "-f") == 0 || strcmp(argv[i], "-F") == 0 || strcmp(argv[i], "--follow") == 0)) {
             continue;
@@ -265,6 +266,8 @@ static int run_cerno_tail_c(const char *model_path, int argc, char **argv) {
             setenv("CERNO_FAIL_FAST", "1", 1);
         } else if (strcmp(argv[i], "--wake-on-alert") == 0) {
             setenv("CERNO_WAKE_ON_ALERT", "1", 1);
+        } else if (strcmp(argv[i], "--no-wake-on-alert") == 0 || strcmp(argv[i], "--stream") == 0) {
+            setenv("CERNO_WAKE_ON_ALERT", "0", 1);
         } else if (strcmp(argv[i], "--no-passthrough") == 0) {
             passthrough = 0;
         } else if (argv[i][0] != '-') {

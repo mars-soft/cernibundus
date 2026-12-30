@@ -38,14 +38,17 @@ make
 ### Everyday CLI Usage
 
 ```bash
-# Supervise a build/test command (silent until mid-stream failure or exit; tees raw output to log)
+# Supervise a build/test command (wakes on mid-stream failure/stall/exit by default; auto-streams in Claude Monitor)
 cerno watch --monitor --log /tmp/test.log -- pytest -q
 
 # Supervise a dev server: wakes cleanly once TCP LISTEN + neural server_ready confirm, keeps server alive
-cerno watch --monitor --keep-alive --wake-on-alert --log /tmp/dev.log -- npm run dev
+cerno watch --monitor --keep-alive --log /tmp/dev.log -- npm run dev
 
-# Follow an existing log file tied to a live PID (wakes on suspicion or confirmed failure without killing the PID)
-cerno tail --monitor --wake-on-alert -F --pid "$PID" /tmp/train.log
+# Follow an existing log file tied to a live PID (wakes on suspicion, stall, or confirmed failure without killing the PID)
+cerno tail --monitor -F --pid "$PID" /tmp/train.log
+
+# Force streaming mode (never detach early on suspicion/server_ready/stall:warning)
+cerno watch --monitor --stream --log /tmp/test.log -- pytest -q
 
 # Sub-millisecond one-shot classification of a stream snippet
 cerno sift cerno.sift "[sudo] password for dev: " --stderr --dt-ms 2500
@@ -103,12 +106,12 @@ Each `cerno` head is a compact `~9.5K`-parameter MLP (`RMSNorm(192) → Linear(1
 
 ### 4. Production Runtime Features (`cerno 2.2.0`)
 
-- **`cerno watch`**: Live process supervisor with `--monitor`, `--log/--tee`, `--fail-fast`, `--wake-on-alert` (wakes non-destructively on `mid_stream_fail:suspicion` and `stall:warning`—rc=1, `process_alive=true`, `child_pid`, `resume_offset`, pipe-draining to `--log`, default `180s` stall timeout and `3×` silent-CPU spinloop ceiling, `--stall-timeout 0` to disable—while terminating confirmed failures, strict 0-CPU local untimed deadlocks, or exiting `rc=0` on `server_ready`), `--keep-alive` (detaches cleanly once a server binds), `--stall-timeout`, and `--max-wait`. Fuses neural pre-EOS alerts loaded from `models/cernibundus_ssm.int8.cerno.cutoffs` (`susp_thresh=0.6700 / susp_margin=0.7100`, `conf_thresh=0.9900 / conf_margin=4.6000`) with Linux `/proc` ground truth:
+- **`cerno watch`**: Live process supervisor with `--monitor`, `--log/--tee`, `--fail-fast`, wake-on-alert **ON by default** in `--monitor` mode outside streaming Claude `Monitor` (`--no-wake-on-alert` / `--stream` / `CERNO_WAKE_ON_ALERT=0` opt out; `--wake-on-alert` remains accepted to force wake-on-alert everywhere — wakes non-destructively on `mid_stream_fail:suspicion` and `stall:warning` with `rc=1`, `process_alive=true`, `child_pid`, `resume_offset`, pipe-draining to `--log`, default `180s` stall timeout and `3×` silent-CPU spinloop ceiling, `--stall-timeout 0` to disable, while terminating confirmed failures, strict 0-CPU local untimed deadlocks, or exiting `rc=0` on `server_ready`), `--keep-alive` (detaches cleanly once a server binds), `--stall-timeout`, and `--max-wait`. Fuses neural pre-EOS alerts loaded from `models/cernibundus_ssm.int8.cerno.cutoffs` (`susp_thresh=0.6700 / susp_margin=0.7100`, `conf_thresh=0.9900 / conf_margin=4.6000`) with Linux `/proc` ground truth:
   - `/proc/<pid>/syscall` + `wchan` for real stdin-wait prompt confirmation,
   - `/proc/net/tcp` + `/proc/net/tcp6` (`TCP_LISTEN`) for deterministic `server_ready`,
   - `/proc/<pid>/stat` + `task/*/stat` conserved CPU ticks for silent deadlock/stall detection,
   - FNV-1a 1/2/3-line cycle detection and OS exit-code reconciliation at EOF.
-- **`cerno tail`**: Semantic log follower (`-f`/`-F`, `--pid`, `--monitor`, `--wake-on-alert`, `--stall-timeout`, stdin pipe mode). In `--monitor --wake-on-alert` mode, enables the default `180s` log-silence watchdog (`cerno.stall_warning`, `rc=1`, `resume_offset`, never signals `--pid`; `--stall-timeout 0` disables). Always records `is_tail_mode=true, complete=false, os_exit=null` so tailed logs never forge exit codes.
+- **`cerno tail`**: Semantic log follower (`-f`/`-F`, `--pid`, `--monitor`, `--wake-on-alert` / `--no-wake-on-alert` / `--stream`, `--stall-timeout`, stdin pipe mode). In `--monitor` mode with wake-on-alert active (default outside Claude `Monitor`), enables the default `180s` log-silence watchdog (`cerno.stall_warning`, `rc=1`, `resume_offset`, never signals `--pid`; `--stall-timeout 0` disables). Always records `is_tail_mode=true, complete=false, os_exit=null` so tailed logs never forge exit codes.
 - **`cerno sift`**: Sub-millisecond one-shot classification over arbitrary text or logs.
 - **`cerno acp-harness`**: Transparent stdio supervisor for agent harness binaries, catching WebSocket `1006` drops, panics, and post-turn stalls.
 - **`SIGKILL`-Safe PGID Guardian Reaper (`PgidReaper`)**: Prevents orphaned child/grandchild process trees when an outer harness sends uncatchable `SIGKILL` to `cerno`, using `ready_pipe` PGID sync, `PR_SET_PDEATHSIG`, `waitid(WEXITED | WNOWAIT)` PID pinning, and a detached guardian that escalates `SIGTERM → 500 ms → SIGKILL` on abrupt parent death (while disarming cleanly on normal exit or `--keep-alive`).
